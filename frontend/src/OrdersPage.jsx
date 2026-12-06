@@ -3,10 +3,13 @@ import { Plus, PackageSearch } from 'lucide-react'
 import { apiFetch, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner } from './ui'
 import ImportCard from './ImportCard'
+import { can, useAuth } from './auth'
 
 const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lead_time_h: '48', lat: '', lon: '', state: '' }
 
 function OrdersPage() {
+  const { user } = useAuth()
+  const buyer = user.role === 'buyer'
   const catalog = useApi('/api/catalog')
   const orders = useApi('/api/orders')
   const [form, setForm] = useState(emptyForm)
@@ -42,17 +45,17 @@ function OrdersPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          customer_id: form.customer_id.trim(),
+          customer_id: buyer ? user.customer_id : form.customer_id.trim(),
           sku_id: form.sku_id,
           boxes: parseInt(form.boxes, 10),
           cold: form.cold,
           max_lead_time_h: parseFloat(form.max_lead_time_h),
-          lat: parseFloat(form.lat),
-          lon: parseFloat(form.lon),
+          lat: buyer ? 0 : parseFloat(form.lat),
+          lon: buyer ? 0 : parseFloat(form.lon),
           state: form.state,
         }),
       })
-      setStatus({ ok: true, text: `Order saved for ${form.customer_id.toUpperCase()}. Plans now include it (${data.order_lines} order lines).` })
+      setStatus({ ok: true, text: buyer ? 'Order saved. It goes into the next delivery plan.' : `Order saved for ${form.customer_id.toUpperCase()}. Plans now include it (${data.order_lines} order lines).` })
       setForm(emptyForm)
       orders.reload()
     } catch (err) {
@@ -63,19 +66,21 @@ function OrdersPage() {
   }
 
   return (
-    <Page icon={<PackageSearch size={22} />} title="Orders"
-      intro="Every order line the planner is working with. A new order goes into the dispatch plan and the what-if results straight away.">
+    <Page icon={<PackageSearch size={22} />} title={buyer ? 'My orders' : 'Orders'}
+      intro={buyer
+        ? `Orders for ${user.customer_id}. A new order goes into the next delivery plan.`
+        : 'Every order line the planner is working with. A new order goes into the dispatch plan and the what-if results straight away.'}>
       {catalog.error && <ErrorBox title="Products and customers didn't load" message={catalog.error} onRetry={catalog.reload} />}
-      <ImportCard onImported={() => { catalog.reload(); orders.reload() }} />
-      <Card title="Add an order">
+      {can.manage(user) && <ImportCard onImported={() => { catalog.reload(); orders.reload() }} />}
+      {can.order(user) && <Card title="Add an order">
         <form onSubmit={handleSubmit} className="form-grid">
-          <div className="field">
+          {!buyer && <div className="field">
             <label htmlFor="o-cust">Customer</label>
             <input id="o-cust" className="input" required list="known-customers" placeholder="C001 or a new ID" value={form.customer_id} onChange={pickCustomer} />
             <datalist id="known-customers">
               {customers.map(c => <option key={c.customer_id} value={c.customer_id}>{c.state}</option>)}
             </datalist>
-          </div>
+          </div>}
           <div className="field">
             <label htmlFor="o-sku">Product</label>
             <select id="o-sku" className="input" required value={form.sku_id} onChange={pickProduct}>
@@ -91,6 +96,7 @@ function OrdersPage() {
             <label htmlFor="o-lead">Deliver within (hours)</label>
             <input id="o-lead" className="input" required type="number" min="1" inputMode="numeric" value={form.max_lead_time_h} onChange={set('max_lead_time_h')} />
           </div>
+          {!buyer && <>
           <div className="field">
             <label htmlFor="o-lat">Latitude</label>
             <input id="o-lat" className="input" required type="number" step="any" inputMode="decimal" value={form.lat} onChange={set('lat')} />
@@ -104,6 +110,7 @@ function OrdersPage() {
             <input id="o-state" className="input" list="known-regions" value={form.state} onChange={set('state')} />
             <datalist id="known-regions">{regions.map(r => <option key={r} value={r} />)}</datalist>
           </div>
+          </>}
           <div className="field">
             <span className="field-label">Cold chain</span>
             <label className="check"><input type="checkbox" checked={form.cold} onChange={set('cold')} /> Keep refrigerated</label>
@@ -115,7 +122,7 @@ function OrdersPage() {
             {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`}>{status.text}</div>}
           </div>
         </form>
-      </Card>
+      </Card>}
 
       <Card flush title="Order lines" aside={orders.data ? `${orders.data.length} lines` : null}>
         {orders.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={orders.error} onRetry={orders.reload} /></div> : (

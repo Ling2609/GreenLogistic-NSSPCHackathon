@@ -1,18 +1,28 @@
-import { useState } from 'react'
-import { BrowserRouter as Router, Routes, Route, NavLink, useLocation } from 'react-router-dom'
-import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { BrowserRouter as Router, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom'
+import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon } from 'lucide-react'
 
 import LiveMapDashboard from './LiveMapDashboard'
 import OrdersPage from './OrdersPage'
 import SettingsPage from './SettingsPage'
 import FleetPage from './FleetPage'
+import AccountsPage from './AccountsPage'
+import DriverPage from './DriverPage'
+import LoginPage from './LoginPage'
+import { apiFetch, getToken, setToken } from './api'
+import { AuthContext, useAuth, roleNames, can } from './auth'
+import { Spinner } from './ui'
 
-const links = [
-  { to: '/', label: 'Dispatch plan', icon: Map },
-  { to: '/orders', label: 'Orders', icon: PackageSearch },
-  { to: '/fleet', label: 'Fleet', icon: Truck },
-  { to: '/settings', label: 'What-if', icon: SlidersHorizontal },
+// Each page and who sees it
+const pages = [
+  { to: '/', label: 'Dispatch plan', icon: Map, element: <LiveMapDashboard />, show: can.plan },
+  { to: '/orders', label: 'Orders', icon: PackageSearch, element: <OrdersPage />, show: u => u.role !== 'driver' },
+  { to: '/fleet', label: 'Fleet', icon: Truck, element: <FleetPage />, show: can.plan },
+  { to: '/settings', label: 'What-if', icon: SlidersHorizontal, element: <SettingsPage />, show: can.plan },
+  { to: '/runs', label: 'My runs', icon: RouteIcon, element: <DriverPage />, show: u => u.role === 'driver' },
+  { to: '/accounts', label: 'Accounts', icon: Users, element: <AccountsPage />, show: can.manage },
 ]
+const pagesFor = (user) => pages.filter(p => p.show(user))
 
 function Logo() {
   // A leaf drawn as a route: two stops joined by a curve
@@ -27,6 +37,7 @@ function Logo() {
 }
 
 function Sidebar() {
+  const { user, signOut } = useAuth()
   const [collapsed, setCollapsed] = useState(false)
   return (
     <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''}`}>
@@ -44,29 +55,37 @@ function Sidebar() {
         </button>
       )}
       <nav className="nav" aria-label="Main">
-        {links.map(({ to, label, icon: Icon }) => (
+        {pagesFor(user).map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to} end className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={collapsed ? label : undefined}>
             <Icon size={19} aria-hidden="true" />
             <span className="nav-text">{label}</span>
           </NavLink>
         ))}
       </nav>
-      <div className="sidebar-foot">Farm-to-customer planner, v2</div>
+      <div className="sidebar-user">
+        <div className="sidebar-foot">
+          <strong>{user.name}</strong>
+          <span>{roleNames[user.role]}</span>
+        </div>
+        <button type="button" className="btn btn-icon" onClick={signOut} aria-label="Sign out" title="Sign out">
+          <LogOut size={18} />
+        </button>
+      </div>
     </aside>
   )
 }
 
 function Screens() {
+  const { user } = useAuth()
   const location = useLocation()
+  const mine = pagesFor(user)
   return (
     <main className="main">
       {/* Keyed by path so each page fades in when you switch */}
       <div key={location.pathname} className="page-enter" style={{ height: '100%' }}>
         <Routes location={location}>
-          <Route path="/" element={<LiveMapDashboard />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/fleet" element={<FleetPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          {mine.map(p => <Route key={p.to} path={p.to} element={p.element} />)}
+          <Route path="*" element={<Navigate to={mine[0].to} replace />} />
         </Routes>
       </div>
     </main>
@@ -74,13 +93,38 @@ function Screens() {
 }
 
 function App() {
+  // undefined: still checking a saved session; null: signed out
+  const [user, setUser] = useState(getToken() ? undefined : null)
+
+  useEffect(() => {
+    if (user !== undefined) return
+    apiFetch('/api/auth/me').then(setUser).catch(() => { setToken(null); setUser(null) })
+  }, [user])
+
+  useEffect(() => {
+    const out = () => setUser(null)
+    window.addEventListener('gl-signed-out', out)
+    return () => window.removeEventListener('gl-signed-out', out)
+  }, [])
+
+  const signOut = () => {
+    apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
+    setToken(null)
+    setUser(null)
+  }
+
+  if (user === undefined) return <div className="login"><div className="map-loading"><Spinner /> Checking your session…</div></div>
+  if (user === null) return <LoginPage onSignedIn={setUser} />
+
   return (
-    <Router>
-      <div className="shell">
-        <Sidebar />
-        <Screens />
-      </div>
-    </Router>
+    <AuthContext.Provider value={{ user, signOut }}>
+      <Router>
+        <div className="shell">
+          <Sidebar />
+          <Screens />
+        </div>
+      </Router>
+    </AuthContext.Provider>
   )
 }
 

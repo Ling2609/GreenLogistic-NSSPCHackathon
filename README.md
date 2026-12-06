@@ -37,6 +37,19 @@ Every sheet is checked before anything is replaced. Orders typed into the app ar
 
 The dashboard calls `http://127.0.0.1:8000` by default. To use another address, set `VITE_API_URL` in `frontend/.env`. To allow other dashboard addresses in the API, set `GREENLOGISTICS_ORIGINS` (comma separated).
 
+## Accounts and roles
+
+Everyone signs in. What each role sees:
+
+| Role | Can |
+| --- | --- |
+| Dispatcher | Everything: plans, what-if, fleet, orders, imports, accounts |
+| Farm manager, hub operator | View plans, what-if, fleet and orders |
+| Buyer | See and place orders for their own shop only |
+| Driver | Their runs (coming with the driver view) |
+
+On a fresh database the API adds one demo account per role, all with the password `greenlogistics` (dispatcher@demo.local, farm@demo.local, hub@demo.local, buyer@demo.local, driver@demo.local). **Before real use**, set `GREENLOGISTICS_DEMO_USERS=0`, create your own dispatcher with `python -m db.users create --email you@coop.my --name "Your name" --role dispatcher`, and turn the demo accounts off on the Accounts page. Passwords are stored as scrypt hashes; sign-in tokens last 7 days and only their SHA-256 is stored.
+
 ## Tests
 
 ```bash

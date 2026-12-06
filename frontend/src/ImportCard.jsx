@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Upload } from 'lucide-react'
-import { API_BASE, useApi } from './api'
+import { API_BASE, authHeaders, useApi } from './api'
 import { Card, Spinner } from './ui'
 
 // Upload the competition workbook. The API checks every sheet before it replaces anything.
@@ -14,7 +14,7 @@ export default function ImportCard({ onImported }) {
     setBusy(true)
     setStatus(null)
     try {
-      const res = await fetch(`${API_BASE}${path}`, { method: 'POST', body })
+      const res = await fetch(`${API_BASE}${path}`, { method: 'POST', body, headers: authHeaders() })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(typeof json.detail === 'string' ? json.detail : `The API answered with error ${res.status}.`)
       const c = json.counts

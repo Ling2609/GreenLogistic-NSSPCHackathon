@@ -5,7 +5,7 @@ import tempfile
 from dataclasses import asdict
 from typing import Optional
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -15,6 +15,7 @@ from engine.hubs import candidate_hubs
 from db import models
 from db.session import database_url, make_engine, make_sessionmaker, migrate
 from db import store
+from db import auth
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -61,6 +62,8 @@ def start():
                 workbook = WORKBOOK_PATH if os.path.exists(WORKBOOK_PATH) else None
                 data = load_dataset(workbook, SAMPLE_DIR)
                 store.import_dataset(session, data, os.path.basename(workbook) if workbook else "sample data")
+            if os.getenv("GREENLOGISTICS_DEMO_USERS", "1") != "0" and auth.ensure_demo_users(session):
+                print("Added demo accounts (password 'greenlogistics'). Set GREENLOGISTICS_DEMO_USERS=0 before going live.")
         reload_data()
         print(f"GreenLogistics API ready, using {DATA.source} data from the database.")
     except Exception as e:  # keep the API up so /api/status can explain what went wrong
@@ -78,6 +81,106 @@ def require_data():
             detail=f"Planning data could not be loaded ({DATA_ERROR}). Check the dataset path and restart the API.",
         )
     return DATA
+
+
+PLANNERS = ("dispatcher", "farm_manager", "hub_operator")
+
+
+def current_user(authorization: Optional[str] = Header(None)):
+    """The signed-in user, from an 'Authorization: Bearer <token>' header."""
+    if Session is None:
+        raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
+    token = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else None
+    if not token:
+        raise HTTPException(status_code=401, detail="Sign in to continue.")
+    with Session() as session:
+        user = auth.user_for_token(session, token)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Your session has ended. Sign in again.")
+    return user
+
+
+def allow(*roles):
+    def check(user=Depends(current_user)):
+        if user.role not in roles:
+            raise HTTPException(status_code=403, detail="Your account can't do this. Ask a dispatcher for access.")
+        return user
+    return check
+
+
+class Login(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/auth/login")
+def login(body: Login):
+    if Session is None:
+        raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
+    with Session() as session:
+        result = auth.sign_in(session, body.email, body.password)
+    if result is None:
+        raise HTTPException(status_code=401, detail="That email and password don't match an account.")
+    token, user = result
+    return {"token": token, "user": auth.public(user)}
+
+
+@app.post("/api/auth/logout")
+def logout(authorization: Optional[str] = Header(None)):
+    if Session is not None and authorization and authorization.lower().startswith("bearer "):
+        with Session() as session:
+            auth.sign_out(session, authorization[7:].strip())
+    return {"message": "Signed out."}
+
+
+@app.get("/api/auth/me")
+def me(user=Depends(current_user)):
+    return auth.public(user)
+
+
+class NewUser(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    name: str = Field(min_length=1, max_length=120)
+    role: str
+    password: str = Field(min_length=8, max_length=200)
+    farm_id: Optional[str] = None
+    hub_id: Optional[str] = None
+    customer_id: Optional[str] = None
+
+
+@app.get("/api/users")
+def list_users(user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        return [auth.public(u) for u in session.query(models.User).order_by(models.User.id)]
+
+
+@app.post("/api/users")
+def add_user(body: NewUser, user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        try:
+            created = auth.create_user(session, **body.model_dump())
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        return auth.public(created)
+
+
+class UserUpdate(BaseModel):
+    active: bool
+
+
+@app.patch("/api/users/{user_id}")
+def update_user(user_id: int, body: UserUpdate, user=Depends(allow("dispatcher"))):
+    if user_id == user.id and not body.active:
+        raise HTTPException(status_code=422, detail="You can't turn off your own account.")
+    with Session() as session:
+        target = session.get(models.User, user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="No such account.")
+        target.active = body.active
+        if not body.active:
+            session.query(models.AuthToken).filter(models.AuthToken.user_id == user_id).delete()
+        session.commit()
+        return auth.public(target)
 
 
 def get_scenario(scenario: str, **overrides):
@@ -110,7 +213,7 @@ def get_scenarios():
 
 
 @app.get("/api/catalog")
-def get_catalog():
+def get_catalog(user=Depends(current_user)):
     data = require_data()
     region = data.region_col
     return {
@@ -126,6 +229,7 @@ def get_catalog():
 
 @app.get("/api/plan")
 def get_plan(
+    user=Depends(allow(*PLANNERS)),
     option: str = "B",
     scenario: str = "S0",
     demand_mult: Optional[float] = None,
@@ -150,6 +254,7 @@ def get_plan(
 
 @app.get("/api/compare")
 def get_compare(
+    user=Depends(allow(*PLANNERS)),
     scenario: str = "S0",
     demand_mult: Optional[float] = None,
     time_mult: Optional[float] = None,
@@ -173,7 +278,7 @@ _sweep_cache: dict = {}
 
 
 @app.get("/api/sweep")
-def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0"):
+def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0", user=Depends(allow(*PLANNERS))):
     """Cost, CO2 and trips for every option as one setting moves across its range."""
     data = require_data()
     if param not in SWEEPS:
@@ -196,16 +301,20 @@ def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0"):
 
 
 @app.get("/api/compare/all")
-def get_compare_all():
+def get_compare_all(user=Depends(allow(*PLANNERS))):
     data = require_data()
     return {"results": [compare(data, s) for s in SCENARIOS]}
 
 
 @app.get("/api/orders")
-def get_orders():
+def get_orders(user=Depends(current_user)):
+    """Buyers see their own orders; everyone else sees all of them."""
     require_data()
     with Session() as session:
-        rows = session.query(models.Order, models.Customer.state).join(models.Customer).order_by(models.Order.id).all()
+        q = session.query(models.Order, models.Customer.state).join(models.Customer)
+        if user.role == "buyer":
+            q = q.filter(models.Order.customer_id == user.customer_id)
+        rows = q.order_by(models.Order.id).all()
         return [{
             "id": o.id, "customer_id": o.customer_id, "state": state, "sku_id": o.sku_id, "boxes": o.boxes,
             "cold_storage_requested": int(o.cold_storage_requested), "max_lead_time_h": o.max_lead_time_h,
@@ -225,19 +334,28 @@ class NewOrder(BaseModel):
 
 
 @app.post("/api/orders/new")
-def create_new_order(order: NewOrder):
+def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))):
     require_data()
     with Session() as session:
+        if user.role == "buyer":
+            # A buyer orders for their own shop, at its saved location
+            own = session.get(models.Customer, user.customer_id or "")
+            if own is None:
+                raise HTTPException(status_code=422, detail="Your account isn't linked to a customer yet. Ask a dispatcher.")
+            order = order.model_copy(update={"customer_id": own.customer_id, "lat": own.lat, "lon": own.lon, "state": own.state or ""})
         try:
             saved = store.add_order(session, **order.model_dump())
         except DataError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
     reload_data()
-    return {"message": "Order saved. Plans now include it.", "id": saved.id, "order_lines": len(DATA.demand_lines())}
+    out = {"message": "Order saved. Plans now include it.", "id": saved.id}
+    if user.role == "dispatcher":
+        out["order_lines"] = len(DATA.demand_lines())
+    return out
 
 
 @app.post("/api/import")
-async def import_workbook(file: UploadFile = File(...)):
+async def import_workbook(file: UploadFile = File(...), user=Depends(allow("dispatcher"))):
     """Replace the planning data with an uploaded competition workbook (.xlsx). Orders typed into the app are kept."""
     if Session is None:
         raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
@@ -264,7 +382,7 @@ async def import_workbook(file: UploadFile = File(...)):
 
 
 @app.post("/api/import/sample")
-def import_sample():
+def import_sample(user=Depends(allow("dispatcher"))):
     """Go back to the made-up sample data."""
     if Session is None:
         raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
@@ -275,7 +393,7 @@ def import_sample():
 
 
 @app.get("/api/imports")
-def get_imports():
+def get_imports(user=Depends(current_user)):
     if Session is None:
         return []
     with Session() as session:
