@@ -1,0 +1,104 @@
+"""Tables. Column names match the competition workbook so imports are one-to-one."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Farm(Base):
+    __tablename__ = "farms"
+    farm_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    farm_name: Mapped[str | None] = mapped_column(String(120))
+    location_id: Mapped[str] = mapped_column(String(40))
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    state: Mapped[str | None] = mapped_column(String(60))
+
+
+class Product(Base):
+    __tablename__ = "products"
+    sku_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    sku_name: Mapped[str | None] = mapped_column(String(120))
+    cold_required: Mapped[int] = mapped_column(Integer, default=0)
+    shelf_life_cold_h: Mapped[float] = mapped_column(Float)
+    shelf_life_ambient_h: Mapped[float] = mapped_column(Float)
+    spoilage_rate_per_h_after_limit: Mapped[float] = mapped_column(Float)
+
+
+class FarmProduct(Base):
+    __tablename__ = "farm_products"
+    __table_args__ = (UniqueConstraint("farm_id", "sku_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    farm_id: Mapped[str] = mapped_column(ForeignKey("farms.farm_id", ondelete="CASCADE"))
+    sku_id: Mapped[str] = mapped_column(ForeignKey("products.sku_id", ondelete="CASCADE"))
+    daily_capacity_boxes: Mapped[float] = mapped_column(Float)
+
+
+class Customer(Base):
+    __tablename__ = "customers"
+    customer_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    customer_name: Mapped[str | None] = mapped_column(String(120))
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    state: Mapped[str | None] = mapped_column(String(60))
+
+
+class Hub(Base):
+    __tablename__ = "hubs"
+    hub_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    hub_name: Mapped[str | None] = mapped_column(String(120))
+    lat: Mapped[float] = mapped_column(Float)
+    lon: Mapped[float] = mapped_column(Float)
+    state: Mapped[str | None] = mapped_column(String(60))
+    capacity_boxes: Mapped[float] = mapped_column(Float)
+    fixed_cost_rm: Mapped[float] = mapped_column(Float)
+    handling_rm_per_box: Mapped[float] = mapped_column(Float)
+    cold: Mapped[int] = mapped_column(Integer, default=1)
+    dwell_h: Mapped[float] = mapped_column(Float, default=3.0)
+    kind: Mapped[str] = mapped_column(String(20), default="distribution")
+
+
+class VehicleType(Base):
+    __tablename__ = "vehicle_types"
+    vehicle_type_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    vehicle_name: Mapped[str | None] = mapped_column(String(120))
+    cold: Mapped[int] = mapped_column(Integer, default=0)
+    capacity_boxes: Mapped[float] = mapped_column(Float)
+    avg_speed_kmph: Mapped[float] = mapped_column(Float)
+    fuel_l_per_km: Mapped[float] = mapped_column(Float)
+    fixed_cost_per_trip_rm: Mapped[float] = mapped_column(Float)
+    maintenance_rm_per_km: Mapped[float] = mapped_column(Float)
+
+
+class Order(Base):
+    """One order line. Imported Demand rows have source 'import'; orders typed into the app have 'manual'."""
+    __tablename__ = "orders"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.customer_id", ondelete="CASCADE"), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("products.sku_id", ondelete="CASCADE"))
+    boxes: Mapped[float] = mapped_column(Float)
+    cold_storage_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_lead_time_h: Mapped[float] = mapped_column(Float, default=48)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
+    source: Mapped[str] = mapped_column(String(20), default="manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ImportRun(Base):
+    __tablename__ = "import_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    source: Mapped[str] = mapped_column(String(20))  # workbook or sample
+    counts: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
