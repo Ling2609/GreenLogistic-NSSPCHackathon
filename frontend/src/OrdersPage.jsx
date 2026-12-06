@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { apiFetch } from './api';
 import { Send, MapPin } from 'lucide-react';
 
 function OrdersPage() {
@@ -21,7 +22,7 @@ function OrdersPage() {
     setStatus('Sending to AI...');
 
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/orders/new', {
+      const data = await apiFetch('/api/orders/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -33,14 +34,10 @@ function OrdersPage() {
         })
       });
 
-      if (response.ok) {
-        setStatus('✅ Order Added & Routes Recalculated!');
-        setFormData({ customer_id: '', state: 'Selangor', total_boxes: '', lat: '', lon: '' });
-      } else {
-        setStatus('❌ Error: Could not reach backend.');
-      }
-    } catch {
-      setStatus('❌ Network Error.');
+      setStatus(`✅ Order added. Routes recalculated for ${data.total_orders} orders.`);
+      setFormData({ customer_id: '', state: 'Selangor', total_boxes: '', lat: '', lon: '' });
+    } catch (err) {
+      setStatus(`❌ ${err.message}`);
     }
   };
 
