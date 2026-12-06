@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { apiFetch } from './api';
 import { Sliders, AlertTriangle, Truck } from 'lucide-react';
 
 function SettingsPage() {
@@ -12,20 +13,15 @@ function SettingsPage() {
     setStatus('Running CVRP Algorithm...');
 
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/settings/capacity', {
+      const data = await apiFetch('/api/settings/capacity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ new_capacity: parseInt(capacity) })
       });
 
-      if (response.ok) {
-        const data = await response.json();
-        setStatus(`✅ Simulation Complete! AI deployed ${data.total_trucks} trucks.`);
-      } else {
-        setStatus('❌ Error reaching AI engine.');
-      }
-    } catch {
-      setStatus('❌ Network Error.');
+      setStatus(`✅ Simulation Complete! AI deployed ${data.total_trucks} trucks.`);
+    } catch (err) {
+      setStatus(`❌ ${err.message}`);
     } finally {
       setIsSimulating(false);
     }

@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import pandas as pd
@@ -9,7 +9,7 @@ app = FastAPI(title="GreenLogistics AI API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"], 
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -24,10 +24,6 @@ class NewOrder(BaseModel):
     total_boxes: int
     lat: float
     lon: float
-
-REAL_DATABASE = []
-AI_ROUTES = []
-farm_lat, farm_lon, farm_name = 0, 0, ""
 
 # --- THE CVRP AI ENGINE (UPGRADED) ---
 REAL_DATABASE = []
@@ -94,17 +90,41 @@ def calculate_milk_runs(database):
 
 # --- INITIAL BOOT SEQUENCE ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-FILE_PATH = os.path.join(BASE_DIR, "Dataset_Preliminary_Presentation_v10 (1).xlsx")
+WORKBOOK_PATH = os.getenv(
+    "GREENLOGISTICS_DATASET",
+    os.path.join(BASE_DIR, "Dataset_Preliminary_Presentation_v10 (1).xlsx"),
+)
+SAMPLE_DIR = os.path.join(BASE_DIR, "data", "sample")
+
+DATA_READY = False
+DATA_SOURCE = None  # "workbook" or "sample"
+DATA_ERROR = None
+
+
+def load_tables():
+    """Read Demand, Customers and Farms from the workbook, or from the sample CSVs."""
+    if os.path.exists(WORKBOOK_PATH):
+        return (
+            pd.read_excel(WORKBOOK_PATH, sheet_name="Demand"),
+            pd.read_excel(WORKBOOK_PATH, sheet_name="Customers"),
+            pd.read_excel(WORKBOOK_PATH, sheet_name="Farms"),
+            "workbook",
+        )
+    return (
+        pd.read_csv(os.path.join(SAMPLE_DIR, "demand.csv")),
+        pd.read_csv(os.path.join(SAMPLE_DIR, "customers.csv")),
+        pd.read_csv(os.path.join(SAMPLE_DIR, "farms.csv")),
+        "sample",
+    )
+
 
 print("Booting up Advanced CVRP Routing Engine...")
 try:
-    df_demand = pd.read_excel(FILE_PATH, sheet_name='Demand')
-    df_customers = pd.read_excel(FILE_PATH, sheet_name='Customers')
-    df_farms = pd.read_excel(FILE_PATH, sheet_name='Farms')
-    
+    df_demand, df_customers, df_farms, DATA_SOURCE = load_tables()
+
     df_demand['customer_id'] = df_demand['customer_id'].astype(str).str.strip().str.upper()
     df_customers['customer_id'] = df_customers['customer_id'].astype(str).str.strip().str.upper()
-    
+
     df_live_orders = pd.merge(df_demand, df_customers, on='customer_id', how='inner')
     df_grouped = df_live_orders.groupby(['customer_id', 'lat', 'lon', 'state']).agg(
         total_boxes=('weekly_demand_mean_boxes', 'sum'),
@@ -112,22 +132,39 @@ try:
     ).reset_index()
     REAL_DATABASE = df_grouped.to_dict(orient="records")
 
-    farm_lat = df_farms.iloc[0]['lat']
-    farm_lon = df_farms.iloc[0]['lon']
-    farm_name = df_farms.iloc[0]['farm_id']
+    farm_lat = float(df_farms.iloc[0]['lat'])
+    farm_lon = float(df_farms.iloc[0]['lon'])
+    farm_name = str(df_farms.iloc[0]['farm_id'])
 
     AI_ROUTES = calculate_milk_runs(REAL_DATABASE)
-    print("✅ System Online! Capacitated limits applied.")
+    DATA_READY = True
+    print(f"✅ System Online using {DATA_SOURCE} data. Capacitated limits applied.")
 
 except Exception as e:
-    print(f"❌ ERROR: {e}")
+    DATA_ERROR = f"{type(e).__name__}: {e}"
+    print(f"❌ ERROR: {DATA_ERROR}")
+
+
+def require_data():
+    if not DATA_READY:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Dispatch data could not be loaded ({DATA_ERROR}). Check the dataset path and restart the API.",
+        )
+
+
+@app.get("/api/status")
+def get_status():
+    return {"ready": DATA_READY, "source": DATA_SOURCE, "error": DATA_ERROR, "orders": len(REAL_DATABASE)}
 
 @app.get("/api/orders/pending")
 def get_pending_orders():
+    require_data()
     return REAL_DATABASE
 
 @app.get("/api/routes/optimized")
 def get_optimized_routes():
+    require_data()
     return {
         "farm": {"name": farm_name, "lat": farm_lat, "lon": farm_lon},
         "milk_runs": AI_ROUTES
@@ -136,6 +173,7 @@ def get_optimized_routes():
 @app.post("/api/orders/new")
 def create_new_order(order: NewOrder):
     global REAL_DATABASE, AI_ROUTES
+    require_data()
     
     new_entry = {
         "customer_id": order.customer_id,
@@ -155,6 +193,9 @@ def create_new_order(order: NewOrder):
 @app.post("/api/settings/capacity")
 def update_truck_capacity(settings: SimulationSettings):
     global TRUCK_CAPACITY, AI_ROUTES, REAL_DATABASE
+    require_data()
+    if settings.new_capacity <= 0:
+        raise HTTPException(status_code=422, detail="Capacity must be at least 1 box.")
     
     # Update the global rule
     TRUCK_CAPACITY = settings.new_capacity
