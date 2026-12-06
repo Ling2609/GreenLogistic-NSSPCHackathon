@@ -360,3 +360,4 @@ input[type='range']:disabled { cursor: not-allowed; opacity: 0.45; }
 .stop-list .stop-n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--leaf); color: #fff; font-size: 12px; font-weight: 700; flex-shrink: 0; }
 .stop-list .stop-meta { margin-left: auto; color: var(--ink-faint); font-size: 13px; white-space: nowrap; }
 .board-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 20px; }
+.method-note { margin: 4px 2px 0; max-width: 72ch; }
