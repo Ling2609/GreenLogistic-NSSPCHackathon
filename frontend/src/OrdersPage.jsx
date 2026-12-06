@@ -1,8 +1,7 @@
 import { useState } from 'react'
-import { Send, PackageSearch } from 'lucide-react'
+import { Plus, PackageSearch } from 'lucide-react'
 import { apiFetch, useApi } from './api'
-import { Page, Card, ErrorBox } from './ui'
-import { inputStyle, labelStyle, buttonStyle, colors, th, td } from './theme'
+import { Page, Card, ErrorBox, Spinner } from './ui'
 
 const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lead_time_h: '48', lat: '', lon: '', state: '' }
 
@@ -16,6 +15,7 @@ function OrdersPage() {
   const products = catalog.data?.products || []
   const customers = catalog.data?.customers || []
   const regions = catalog.data?.regions || []
+  const productName = Object.fromEntries(products.map(p => [p.sku_id, p.sku_name || p.sku_id]))
   const set = (key) => (e) => setForm({ ...form, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
 
   // Picking a known customer fills in their location.
@@ -51,7 +51,7 @@ function OrdersPage() {
           state: form.state,
         }),
       })
-      setStatus({ ok: true, text: `${data.message} ${data.order_lines} order lines in total.` })
+      setStatus({ ok: true, text: `Order added for ${form.customer_id.toUpperCase()}. Plans now include it (${data.order_lines} order lines).` })
       setForm(emptyForm)
       orders.reload()
     } catch (err) {
@@ -62,79 +62,83 @@ function OrdersPage() {
   }
 
   return (
-    <Page wide icon={<PackageSearch />} title="Orders"
-      intro="Every order line the planner is working with. Add a new order and the dispatch plan and simulations include it straight away.">
-      {catalog.error && <ErrorBox message={catalog.error} onRetry={catalog.reload} />}
-      <Card>
-        <h3 style={{ marginTop: 0 }}>New order</h3>
-        <form onSubmit={handleSubmit} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '15px' }}>
-          <div>
-            <label htmlFor="o-cust" style={labelStyle}>Customer</label>
-            <input id="o-cust" required list="known-customers" placeholder="C001 or a new ID" value={form.customer_id} onChange={pickCustomer} style={inputStyle} />
+    <Page icon={<PackageSearch size={22} />} title="Orders"
+      intro="Every order line the planner is working with. A new order goes into the dispatch plan and the what-if results straight away.">
+      {catalog.error && <ErrorBox title="Products and customers didn't load" message={catalog.error} onRetry={catalog.reload} />}
+      <Card title="Add an order">
+        <form onSubmit={handleSubmit} className="form-grid">
+          <div className="field">
+            <label htmlFor="o-cust">Customer</label>
+            <input id="o-cust" className="input" required list="known-customers" placeholder="C001 or a new ID" value={form.customer_id} onChange={pickCustomer} />
             <datalist id="known-customers">
               {customers.map(c => <option key={c.customer_id} value={c.customer_id}>{c.state}</option>)}
             </datalist>
           </div>
-          <div>
-            <label htmlFor="o-sku" style={labelStyle}>Product</label>
-            <select id="o-sku" required value={form.sku_id} onChange={pickProduct} style={inputStyle}>
-              <option value="">Choose…</option>
+          <div className="field">
+            <label htmlFor="o-sku">Product</label>
+            <select id="o-sku" className="input" required value={form.sku_id} onChange={pickProduct}>
+              <option value="">Choose a product</option>
               {products.map(p => <option key={p.sku_id} value={p.sku_id}>{p.sku_name || p.sku_id}</option>)}
             </select>
           </div>
-          <div>
-            <label htmlFor="o-boxes" style={labelStyle}>Boxes</label>
-            <input id="o-boxes" required type="number" min="1" placeholder="e.g. 40" value={form.boxes} onChange={set('boxes')} style={inputStyle} />
+          <div className="field">
+            <label htmlFor="o-boxes">Boxes</label>
+            <input id="o-boxes" className="input" required type="number" min="1" inputMode="numeric" placeholder="40" value={form.boxes} onChange={set('boxes')} />
           </div>
-          <div>
-            <label htmlFor="o-lead" style={labelStyle}>Deliver within (hours)</label>
-            <input id="o-lead" required type="number" min="1" value={form.max_lead_time_h} onChange={set('max_lead_time_h')} style={inputStyle} />
+          <div className="field">
+            <label htmlFor="o-lead">Deliver within (hours)</label>
+            <input id="o-lead" className="input" required type="number" min="1" inputMode="numeric" value={form.max_lead_time_h} onChange={set('max_lead_time_h')} />
           </div>
-          <div>
-            <label htmlFor="o-lat" style={labelStyle}>Latitude</label>
-            <input id="o-lat" required type="number" step="any" value={form.lat} onChange={set('lat')} style={inputStyle} />
+          <div className="field">
+            <label htmlFor="o-lat">Latitude</label>
+            <input id="o-lat" className="input" required type="number" step="any" inputMode="decimal" value={form.lat} onChange={set('lat')} />
           </div>
-          <div>
-            <label htmlFor="o-lon" style={labelStyle}>Longitude</label>
-            <input id="o-lon" required type="number" step="any" value={form.lon} onChange={set('lon')} style={inputStyle} />
+          <div className="field">
+            <label htmlFor="o-lon">Longitude</label>
+            <input id="o-lon" className="input" required type="number" step="any" inputMode="decimal" value={form.lon} onChange={set('lon')} />
           </div>
-          <div>
-            <label htmlFor="o-state" style={labelStyle}>Region</label>
-            <input id="o-state" list="known-regions" value={form.state} onChange={set('state')} style={inputStyle} />
+          <div className="field">
+            <label htmlFor="o-state">Region</label>
+            <input id="o-state" className="input" list="known-regions" value={form.state} onChange={set('state')} />
             <datalist id="known-regions">{regions.map(r => <option key={r} value={r} />)}</datalist>
           </div>
-          <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: '8px', marginTop: '28px' }}>
-            <input type="checkbox" checked={form.cold} onChange={set('cold')} /> Needs cold chain
-          </label>
-          <div style={{ gridColumn: '1 / -1' }}>
-            <button type="submit" disabled={sending} style={{ ...buttonStyle(!sending), display: 'flex', gap: '8px', alignItems: 'center', padding: '12px 20px' }}>
-              <Send size={16} /> {sending ? 'Adding…' : 'Add order'}
+          <div className="field">
+            <span className="field-label">Cold chain</span>
+            <label className="check"><input type="checkbox" checked={form.cold} onChange={set('cold')} /> Keep refrigerated</label>
+          </div>
+          <div className="form-actions">
+            <button type="submit" className="btn" disabled={sending} aria-busy={sending}>
+              {sending ? <Spinner /> : <Plus size={17} aria-hidden="true" />} {sending ? 'Adding order…' : 'Add order'}
             </button>
-            {status && <div role="status" style={{ marginTop: '10px', color: status.ok ? colors.green : colors.red }}>{status.text}</div>}
+            {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`}>{status.text}</div>}
           </div>
         </form>
       </Card>
 
-      <Card style={{ padding: 0, overflowX: 'auto' }}>
-        {orders.error ? <div style={{ padding: '15px' }}><ErrorBox message={orders.error} onRetry={orders.reload} /></div> : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-            <thead>
-              <tr>{['Customer', 'Region', 'Product', 'Boxes', 'Cold chain', 'Deliver within'].map(h => <th key={h} style={th}>{h}</th>)}</tr>
-            </thead>
-            <tbody>
-              {orders.loading && <tr><td style={td} colSpan={6}>Loading orders…</td></tr>}
-              {orders.data?.map((o, i) => (
-                <tr key={i}>
-                  <td style={td}>{o.customer_id}</td>
-                  <td style={td}>{o.state}</td>
-                  <td style={td}>{o.sku_id}</td>
-                  <td style={td}>{o.boxes}</td>
-                  <td style={td}>{o.cold_storage_requested ? 'Yes' : 'No'}</td>
-                  <td style={td}>{o.max_lead_time_h} h</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <Card flush title="Order lines" aside={orders.data ? `${orders.data.length} lines` : null}>
+        {orders.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={orders.error} onRetry={orders.reload} /></div> : (
+          <div className="table-wrap" style={{ maxHeight: 560 }}>
+            <table className="table">
+              <thead>
+                <tr><th>Customer</th><th>Region</th><th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th></tr>
+              </thead>
+              <tbody>
+                {orders.loading && [0, 1, 2, 3].map(i => (
+                  <tr key={i}><td colSpan={6}><div className="skeleton" style={{ height: 18 }} /></td></tr>
+                ))}
+                {orders.data?.map((o, i) => (
+                  <tr key={i}>
+                    <td><strong>{o.customer_id}</strong></td>
+                    <td>{o.state}</td>
+                    <td>{productName[o.sku_id] || o.sku_id}</td>
+                    <td className="num">{o.boxes}</td>
+                    <td>{o.cold_storage_requested ? <span className="pill is-cold">Requested</span> : <span className="muted">No</span>}</td>
+                    <td className="num">{o.max_lead_time_h} h</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
     </Page>
