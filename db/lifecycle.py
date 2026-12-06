@@ -88,35 +88,76 @@ def create_dispatch(session: Session, option: str, scenario_id: str, user_id: in
     return dp
 
 
+def _settle_orders(session: Session, run: m.DispatchRun, order_ids: list) -> None:
+    """An order is delivered once every stop carrying it, on any run of this plan, is delivered."""
+    if not order_ids:
+        return
+    runs = session.scalars(select(m.DispatchRun).where(m.DispatchRun.plan_id == run.plan_id)).all()
+    waiting = {i for r in runs for st in r.stops if not st.get("delivered") for i in st.get("order_ids", [])}
+    for o in session.scalars(select(m.Order).where(m.Order.id.in_(order_ids))).all():
+        if o.status in ("PLANNED", "DISPATCHED") and o.id not in waiting:
+            o.status = "DELIVERED"
+
+
 def change_run_status(session: Session, run: m.DispatchRun, new: str) -> m.DispatchRun:
     order = {"PLANNED": 0, "DISPATCHED": 1, "COMPLETED": 2}
     if new not in order or order[new] != order[run.status] + 1:
         raise LifecycleError(f"A {run.status.lower()} run can't be marked {new.lower()}.")
     run.status = new
     order_ids = [i for st in run.stops for i in st.get("order_ids", [])]
+    if new == "DISPATCHED" and order_ids:
+        for o in session.scalars(select(m.Order).where(m.Order.id.in_(order_ids))).all():
+            if o.status == "PLANNED":
+                o.status = "DISPATCHED"
     if new == "COMPLETED":
-        run.stops = [{**st, "delivered": True} for st in run.stops]
-    orders = session.scalars(select(m.Order).where(m.Order.id.in_(order_ids))).all() if order_ids else []
-    for o in orders:
-        if o.status == "CANCELLED":
-            continue
-        if new == "DISPATCHED" and o.status == "PLANNED":
-            o.status = "DISPATCHED"
-        elif new == "COMPLETED" and o.status in ("PLANNED", "DISPATCHED"):
-            # Delivered once every run carrying it in this plan is complete
-            others = session.scalars(select(m.DispatchRun).where(
-                m.DispatchRun.plan_id == run.plan_id, m.DispatchRun.id != run.id, m.DispatchRun.status != "COMPLETED")).all()
-            if not any(o.id in st.get("order_ids", []) for r in others for st in r.stops):
-                o.status = "DELIVERED"
+        now = m.utcnow().isoformat()
+        run.stops = [st if st.get("delivered") else {**st, "delivered": True, "delivered_at": now} for st in run.stops]
+        session.flush()
+        _settle_orders(session, run, order_ids)
     session.commit()
     return run
 
 
-def run_dict(r: m.DispatchRun, trucks: dict | None = None) -> dict:
+def deliver_stop(session: Session, run: m.DispatchRun, index: int) -> m.DispatchRun:
+    """The driver hands over one stop. The run completes itself after its last stop."""
+    if run.status != "DISPATCHED":
+        raise LifecycleError("Start the run before marking stops delivered.")
+    if not 0 <= index < len(run.stops):
+        raise LifecycleError("That stop isn't on this run.")
+    st = run.stops[index]
+    if st.get("delivered"):
+        return run
+    stops = list(run.stops)
+    stops[index] = {**st, "delivered": True, "delivered_at": m.utcnow().isoformat()}
+    run.stops = stops
+    if all(x.get("delivered") for x in stops):
+        run.status = "COMPLETED"
+    session.flush()
+    _settle_orders(session, run, st.get("order_ids", []))
+    session.commit()
+    return run
+
+
+def place_names(session: Session) -> dict:
+    """Readable names for farm, hub, customer and product ids."""
+    names = {f.farm_id: f.farm_name for f in session.scalars(select(m.Farm))}
+    names.update({h.hub_id: h.hub_name for h in session.scalars(select(m.Hub))})
+    names.update({c.customer_id: c.customer_name or (f"{c.customer_id}, {c.state}" if c.state else c.customer_id)
+                  for c in session.scalars(select(m.Customer))})
+    names.update({p.sku_id: p.sku_name for p in session.scalars(select(m.Product))})
+    return {k: v for k, v in names.items() if v}
+
+
+def run_dict(r: m.DispatchRun, trucks: dict | None = None, names: dict | None = None) -> dict:
     t = (trucks or {}).get(r.truck_id)
+    names = names or {}
+    stops = [{**st, "name": names.get(st["customer_id"], st["customer_id"]),
+              "lines": [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in st.get("lines", [])]}
+             for st in r.stops]
     return {
         "id": r.id, "plan_id": r.plan_id, "run_code": r.run_code, "leg": r.leg, "origin_id": r.origin_id,
         "destination": r.destination, "vehicle_type_id": r.vehicle_type_id, "cold": r.cold, "boxes": r.boxes,
-        "km": r.km, "hours": r.hours, "cost_rm": r.cost_rm, "stops": r.stops, "path": r.path,
+        "km": r.km, "hours": r.hours, "cost_rm": r.cost_rm, "stops": stops, "path": r.path,
+        "origin_name": names.get(r.origin_id, r.origin_id),
         "truck_id": r.truck_id, "driver_id": t.driver_id if t else None, "status": r.status,
     }

@@ -493,8 +493,9 @@ def get_dispatch(plan_id: int, user=Depends(allow(*PLANNERS))):
             raise HTTPException(status_code=404, detail="No such dispatch plan.")
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
         runs = session.query(models.DispatchRun).filter(models.DispatchRun.plan_id == plan_id).order_by(models.DispatchRun.id).all()
+        names = lifecycle.place_names(session)
         return {"id": dp.id, "option": dp.option, "summary": dp.summary, "created_at": dp.created_at.isoformat(),
-                "runs": [lifecycle.run_dict(r, trucks) for r in runs]}
+                "runs": [lifecycle.run_dict(r, trucks, names) for r in runs]}
 
 
 @app.get("/api/runs/mine")
@@ -506,25 +507,46 @@ def my_runs(user=Depends(allow("driver"))):
             return []
         runs = (session.query(models.DispatchRun).filter(models.DispatchRun.truck_id.in_(mine))
                 .order_by(models.DispatchRun.id.desc()).limit(50).all())
-        return [lifecycle.run_dict(r, mine) for r in runs]
+        names = lifecycle.place_names(session)
+        return [lifecycle.run_dict(r, mine, names) for r in runs]
 
 
 @app.patch("/api/runs/{run_id}")
 def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher", "driver"))):
     with Session() as session:
-        run = session.get(models.DispatchRun, run_id)
-        if run is None:
-            raise HTTPException(status_code=404, detail="No such run.")
-        if user.role == "driver":
-            truck = session.get(models.Truck, run.truck_id) if run.truck_id else None
-            if truck is None or truck.driver_id != user.id:
-                raise HTTPException(status_code=404, detail="No such run.")
+        run = _driver_run(session, run_id, user)
         try:
             lifecycle.change_run_status(session, run, body.status.upper())
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
-        out = lifecycle.run_dict(run, trucks)
+        out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session))
+    reload_data()
+    return out
+
+
+def _driver_run(session, run_id: int, user):
+    run = session.get(models.DispatchRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="No such run.")
+    if user.role == "driver":
+        truck = session.get(models.Truck, run.truck_id) if run.truck_id else None
+        if truck is None or truck.driver_id != user.id:
+            raise HTTPException(status_code=404, detail="No such run.")
+    return run
+
+
+@app.post("/api/runs/{run_id}/stops/{index}/delivered")
+def deliver_stop(run_id: int, index: int, user=Depends(allow("dispatcher", "driver"))):
+    """Mark one stop handed over. The run completes itself after its last stop."""
+    with Session() as session:
+        run = _driver_run(session, run_id, user)
+        try:
+            lifecycle.deliver_stop(session, run, index)
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        trucks = {t.truck_id: t for t in session.query(models.Truck)}
+        out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session))
     reload_data()
     return out
 
