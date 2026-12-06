@@ -1,0 +1,10 @@
+.git
+**/__pycache__
+**/*.pyc
+.pytest_cache
+data/*.db
+*.xlsx
+*.pdf
+frontend/node_modules
+frontend/dist
+.env

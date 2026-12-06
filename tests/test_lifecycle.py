@@ -93,3 +93,25 @@ def test_fleet_and_driver_runs(make):
     assert drv.patch(f"/api/runs/{runs[0]['id']}", json={"status": "DISPATCHED"}).status_code == 200
     other = next(r for r in plan["runs"] if r["truck_id"] != "RFR 301")
     assert drv.patch(f"/api/runs/{other['id']}", json={"status": "DISPATCHED"}).status_code == 404
+
+
+def test_driver_delivers_stop_by_stop(make):
+    d = make()
+    d.post("/api/orders/confirm-pending")
+    d.post("/api/dispatch", json={"option": "B"})
+    drv = make("driver@demo.local")
+    run = max(drv.get("/api/runs/mine").json(), key=lambda r: len(r["stops"]))
+    assert all(s["name"] and not s["delivered"] for s in run["stops"])  # customer names for the driver
+    path = f"/api/runs/{run['id']}/stops"
+    assert drv.post(f"{path}/0/delivered").status_code == 422  # start the run first
+    drv.patch(f"/api/runs/{run['id']}", json={"status": "DISPATCHED"})
+    assert drv.post(f"{path}/99/delivered").status_code == 422
+    first = run["stops"][0]["order_ids"]
+    out = drv.post(f"{path}/0/delivered").json()
+    assert out["stops"][0]["delivered"] and out["stops"][0]["delivered_at"]
+    orders = {o["id"]: o["status"] for o in d.get("/api/orders").json()}
+    assert all(orders[i] == "DELIVERED" for i in first)
+    for i in range(1, len(run["stops"])):
+        out = drv.post(f"{path}/{i}/delivered").json()
+    assert out["status"] == "COMPLETED"  # last stop completes the run
+    assert drv.post(f"{path}/0/delivered").status_code == 422
