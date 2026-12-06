@@ -6,7 +6,8 @@ Pure Python planning code shared by the API and the tests:
 - ``geo``: distances.
 - ``costs``: what one vehicle trip costs in time, fuel, ringgit and CO2.
 - ``allocate``: which farm supplies which order line.
-- ``proposals``: Proposal A (direct) and Proposal B (regional milk runs).
+- ``proposals``: Option A (direct) and Option B (regional milk runs).
+- ``hubs``: Option C, collection and distribution hubs, and choosing which to open.
 - ``scenarios``: preset what-ifs (peak demand, supply shock, fuel price).
 """
 

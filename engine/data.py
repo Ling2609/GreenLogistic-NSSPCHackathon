@@ -16,7 +16,11 @@ SHEETS = {
     "Demand": ("demand.csv", ["customer_id", "sku_id", "weekly_demand_mean_boxes"]),
     "Vehicles": ("vehicles.csv", ["vehicle_type_id", "capacity_boxes", "avg_speed_kmph", "fuel_l_per_km", "fixed_cost_per_trip_rm", "maintenance_rm_per_km"]),
 }
-ID_COLUMNS = ["farm_id", "location_id", "sku_id", "customer_id", "vehicle_type_id"]
+# Optional sheets: used when present, otherwise the engine works without them
+OPTIONAL_SHEETS = {
+    "Hubs": ("hubs.csv", ["hub_id", "lat", "lon", "capacity_boxes", "fixed_cost_rm", "handling_rm_per_box"]),
+}
+ID_COLUMNS = ["farm_id", "location_id", "sku_id", "customer_id", "vehicle_type_id", "hub_id"]
 # The three vehicle roles the planner needs, by the ids the competition workbook uses
 VEHICLE_ROLES = ("VAN_AMB", "LORRY_AMB", "REEFER_TRK")
 
@@ -34,6 +38,7 @@ class Dataset:
     demand: pd.DataFrame
     vehicles: pd.DataFrame
     source: str = "sample"
+    hubs: pd.DataFrame | None = None  # candidate collection hubs; None means derive them from demand
     extra_orders: list = field(default_factory=list)
 
     @property
@@ -111,14 +116,22 @@ def load_dataset(workbook_path: str | None, sample_dir: str) -> Dataset:
         if missing:
             raise DataError(f"Workbook is missing sheet(s): {', '.join(missing)}.")
         tables = {s: _clean(book[s]) for s in SHEETS}
+        hubs = _clean(book["Hubs"]) if "Hubs" in book else None
         source = "workbook"
     else:
         tables = {s: _clean(pd.read_csv(os.path.join(sample_dir, f))) for s, (f, _) in SHEETS.items()}
+        hub_file = os.path.join(sample_dir, OPTIONAL_SHEETS["Hubs"][0])
+        hubs = _clean(pd.read_csv(hub_file)) if os.path.exists(hub_file) else None
         source = "sample"
     _validate(tables)
+    if hubs is not None:
+        missing = [c for c in OPTIONAL_SHEETS["Hubs"][1] if c not in hubs.columns]
+        if missing:
+            raise DataError(f"Hubs is missing column(s): {', '.join(missing)}.")
     if "cold" not in tables["Vehicles"].columns:
         tables["Vehicles"]["cold"] = (tables["Vehicles"]["vehicle_type_id"] == "REEFER_TRK").astype(int)
     return Dataset(
         farms=tables["Farms"], products=tables["Products"], farm_products=tables["Farm_Products"],
         customers=tables["Customers"], demand=tables["Demand"], vehicles=tables["Vehicles"], source=source,
+        hubs=hubs,
     )

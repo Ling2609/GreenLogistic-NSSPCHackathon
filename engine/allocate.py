@@ -1,5 +1,6 @@
 """Allocate each order line to farms that grow the product, nearest farm first,
-within each farm's daily capacity (reduced at a shocked location)."""
+within each farm's capacity (reduced at a shocked location). Everything here is for one
+delivery day: the week's demand and supply divided by the scenario's deliveries per week."""
 
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ def farm_capacity(data: Dataset, scenario: Scenario) -> dict:
     for row in data.farm_products.itertuples(index=False):
         if row.farm_id not in farms.index:
             continue
-        c = float(row.daily_capacity_boxes)
+        c = float(row.daily_capacity_boxes) / max(1, scenario.deliveries_per_week)
         if scenario.shock_location and farms.at[row.farm_id, "location_id"] == scenario.shock_location.upper():
             c *= scenario.yield_shock
         cap[(row.farm_id, row.sku_id)] = cap.get((row.farm_id, row.sku_id), 0.0) + c
@@ -67,7 +68,7 @@ def allocate(data: Dataset, scenario: Scenario) -> tuple[list[Allocation], list[
 
     allocations, unserved = [], []
     for line in lines.sort_values(["customer_id", "sku_id"]).itertuples(index=False):
-        need = int(math.ceil(float(line.boxes) * scenario.demand_mult))
+        need = int(math.ceil(float(line.boxes) * scenario.demand_mult / max(1, scenario.deliveries_per_week)))
         if need <= 0:
             continue
         if line.sku_id not in products.index:

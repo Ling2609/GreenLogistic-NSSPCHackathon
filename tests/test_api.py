@@ -23,7 +23,7 @@ def test_plan_and_compare(client):
     assert p["option"] == "A" and p["scenario"]["id"] == "S1"
     c = client.get("/api/compare", params={"scenario": "S0", "fuel_price_rm": 3.0}).json()
     assert c["scenario"]["fuel_price_rm"] == 3.0
-    assert set(c["options"]) == {"A", "B"}
+    assert set(c["options"]) == {"A", "B", "C"}
 
 
 def test_bad_inputs_get_clear_errors(client):
@@ -42,3 +42,12 @@ def test_add_order_shows_in_orders(client):
     orders = client.get("/api/orders").json()
     assert len(orders) == n + 1
     assert orders[-1]["customer_id"] == "C777"
+
+
+def test_option_c_and_hub_choice(client):
+    c = client.get("/api/plan", params={"option": "C", "scenario": "S4", "hubs": "H_CH"}).json()
+    assert [h["hub_id"] for h in c["hubs"]] == ["H_CH"]
+    assert client.get("/api/plan", params={"option": "C", "hubs": "XX"}).status_code == 422
+    assert client.get("/api/compare", params={"deliveries_per_week": 0}).status_code == 422
+    cat = client.get("/api/catalog").json()
+    assert any(h["kind"] == "collection" for h in cat["hubs"])

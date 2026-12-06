@@ -4,12 +4,13 @@ import os
 from dataclasses import asdict
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from engine import OPTIONS, SCENARIOS, compare, load_dataset, plan, scenario_by_id
 from engine.data import DataError
+from engine.hubs import candidate_hubs
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -54,7 +55,7 @@ def get_scenario(scenario: str, **overrides):
         base = scenario_by_id(scenario)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Unknown scenario {scenario}.") from None
-    for key in ("demand_mult", "time_mult", "yield_shock", "fuel_price_rm"):
+    for key in ("demand_mult", "time_mult", "yield_shock", "fuel_price_rm", "deliveries_per_week"):
         value = overrides.get(key)
         if value is not None and value <= 0:
             raise HTTPException(status_code=422, detail=f"{key} must be greater than 0.")
@@ -88,6 +89,7 @@ def get_catalog():
         "regions": sorted(str(r) for r in data.customers[region].dropna().unique()),
         "farms": data.farms.to_dict(orient="records"),
         "vehicles": data.vehicles.to_dict(orient="records"),
+        "hubs": [asdict(h) for h in candidate_hubs(data)],
     }
 
 
@@ -99,12 +101,18 @@ def get_plan(
     time_mult: Optional[float] = None,
     fuel_price_rm: Optional[float] = None,
     yield_shock: Optional[float] = None,
+    deliveries_per_week: Optional[int] = Query(None, ge=1, le=14),
+    hubs: Optional[str] = None,
 ):
+    """hubs: for Option C, a comma-separated list of hub ids to open; leave out to let the planner choose,
+    or pass an empty string to open none."""
     data = require_data()
-    sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult,
-                      fuel_price_rm=fuel_price_rm, yield_shock=yield_shock)
+    sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult, fuel_price_rm=fuel_price_rm,
+                      yield_shock=yield_shock, deliveries_per_week=deliveries_per_week)
     try:
-        return plan(data, option, sc)
+        return plan(data, option, sc, hub_ids=hubs.split(",") if hubs is not None else None)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Unknown option {option}. Use one of {', '.join(OPTIONS)}.") from None
 
@@ -116,10 +124,11 @@ def get_compare(
     time_mult: Optional[float] = None,
     fuel_price_rm: Optional[float] = None,
     yield_shock: Optional[float] = None,
+    deliveries_per_week: Optional[int] = Query(None, ge=1, le=14),
 ):
     data = require_data()
-    sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult,
-                      fuel_price_rm=fuel_price_rm, yield_shock=yield_shock)
+    sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult, fuel_price_rm=fuel_price_rm,
+                      yield_shock=yield_shock, deliveries_per_week=deliveries_per_week)
     return compare(data, sc)
 
 

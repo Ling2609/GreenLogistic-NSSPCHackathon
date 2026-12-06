@@ -1,0 +1,8 @@
+hub_id,hub_name,lat,lon,state,capacity_boxes,fixed_cost_rm,handling_rm_per_box,cold,dwell_h,kind
+H_KV,Seri Kembangan collection hub,3.0210,101.7050,Selangor,1500,1200,0.60,1,3,distribution
+H_IP,Ipoh collection hub,4.5600,101.1000,Perak,900,900,0.60,1,3,distribution
+H_JB,Kulai collection hub,1.6600,103.6000,Johor,900,900,0.60,1,3,distribution
+H_KT,Kuantan collection hub,3.8000,103.3000,Pahang,600,800,0.60,0,3,distribution
+H_TM,Temerloh collection hub,3.4500,102.4200,Pahang,800,800,0.60,1,3,distribution
+H_SR,Seremban collection hub,2.7300,101.9400,Negeri Sembilan,1000,1000,0.60,1,3,distribution
+H_CH,Cameron Highlands collection centre,4.4900,101.3900,Pahang,3000,500,0.30,1,1.5,collection
