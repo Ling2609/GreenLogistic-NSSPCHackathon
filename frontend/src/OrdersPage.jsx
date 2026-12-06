@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Plus, PackageSearch } from 'lucide-react'
 import { apiFetch, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner } from './ui'
+import ImportCard from './ImportCard'
 
 const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lead_time_h: '48', lat: '', lon: '', state: '' }
 
@@ -51,7 +52,7 @@ function OrdersPage() {
           state: form.state,
         }),
       })
-      setStatus({ ok: true, text: `Order added for ${form.customer_id.toUpperCase()}. Plans now include it (${data.order_lines} order lines).` })
+      setStatus({ ok: true, text: `Order saved for ${form.customer_id.toUpperCase()}. Plans now include it (${data.order_lines} order lines).` })
       setForm(emptyForm)
       orders.reload()
     } catch (err) {
@@ -65,6 +66,7 @@ function OrdersPage() {
     <Page icon={<PackageSearch size={22} />} title="Orders"
       intro="Every order line the planner is working with. A new order goes into the dispatch plan and the what-if results straight away.">
       {catalog.error && <ErrorBox title="Products and customers didn't load" message={catalog.error} onRetry={catalog.reload} />}
+      <ImportCard onImported={() => { catalog.reload(); orders.reload() }} />
       <Card title="Add an order">
         <form onSubmit={handleSubmit} className="form-grid">
           <div className="field">
@@ -120,20 +122,21 @@ function OrdersPage() {
           <div className="table-wrap" style={{ maxHeight: 560 }}>
             <table className="table">
               <thead>
-                <tr><th>Customer</th><th>Region</th><th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th></tr>
+                <tr><th>Customer</th><th>Region</th><th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th><th>Added</th></tr>
               </thead>
               <tbody>
                 {orders.loading && [0, 1, 2, 3].map(i => (
-                  <tr key={i}><td colSpan={6}><div className="skeleton" style={{ height: 18 }} /></td></tr>
+                  <tr key={i}><td colSpan={7}><div className="skeleton" style={{ height: 18 }} /></td></tr>
                 ))}
-                {orders.data?.map((o, i) => (
-                  <tr key={i}>
+                {orders.data?.map(o => (
+                  <tr key={o.id}>
                     <td><strong>{o.customer_id}</strong></td>
                     <td>{o.state}</td>
                     <td>{productName[o.sku_id] || o.sku_id}</td>
                     <td className="num">{o.boxes}</td>
                     <td>{o.cold_storage_requested ? <span className="pill is-cold">Requested</span> : <span className="muted">No</span>}</td>
                     <td className="num">{o.max_lead_time_h} h</td>
+                    <td>{o.source === 'manual' ? <span className="pill is-ok">In the app</span> : <span className="muted">Workbook</span>}</td>
                   </tr>
                 ))}
               </tbody>

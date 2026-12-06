@@ -1,16 +1,20 @@
 """GreenLogistics API: plans farm-to-customer deliveries and compares distribution options."""
 
 import os
+import tempfile
 from dataclasses import asdict
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from engine import OPTIONS, SCENARIOS, compare, load_dataset, plan, scenario_by_id
 from engine.data import DataError
 from engine.hubs import candidate_hubs
+from db import models
+from db.session import database_url, make_engine, make_sessionmaker, migrate
+from db import store
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -31,14 +35,40 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
 DATA = None
 DATA_ERROR = None
-try:
-    DATA = load_dataset(WORKBOOK_PATH if os.path.exists(WORKBOOK_PATH) else None, SAMPLE_DIR)
-    print(f"GreenLogistics API ready, using {DATA.source} data.")
-except (DataError, OSError, ValueError, KeyError) as e:
-    DATA_ERROR = f"{type(e).__name__}: {e}"
-    print(f"GreenLogistics API could not load data: {DATA_ERROR}")
+Session = None
+
+
+def reload_data():
+    """Rebuild the planner's dataset from the database after any change."""
+    global DATA, DATA_ERROR
+    with Session() as session:
+        DATA = store.load_from_db(session)
+    DATA_ERROR = None
+
+
+def start():
+    """Create or upgrade the database, fill it on first run, and load the planning data."""
+    global Session, DATA_ERROR
+    try:
+        migrate()
+        Session = make_sessionmaker(make_engine())
+        with Session() as session:
+            if store.is_empty(session):
+                workbook = WORKBOOK_PATH if os.path.exists(WORKBOOK_PATH) else None
+                data = load_dataset(workbook, SAMPLE_DIR)
+                store.import_dataset(session, data, os.path.basename(workbook) if workbook else "sample data")
+        reload_data()
+        print(f"GreenLogistics API ready, using {DATA.source} data from the database.")
+    except Exception as e:  # keep the API up so /api/status can explain what went wrong
+        DATA_ERROR = f"{type(e).__name__}: {e}"
+        print(f"GreenLogistics API could not load data: {DATA_ERROR}")
+
+
+start()
 
 
 def require_data():
@@ -68,6 +98,7 @@ def get_status():
     return {
         "ready": DATA is not None,
         "source": DATA.source if DATA is not None else None,
+        "database": database_url().split(":", 1)[0].split("+", 1)[0],
         "error": DATA_ERROR,
         "order_lines": lines,
     }
@@ -140,12 +171,14 @@ def get_compare_all():
 
 @app.get("/api/orders")
 def get_orders():
-    data = require_data()
-    lines = data.demand_lines()
-    region = data.region_col
-    cols = ["customer_id", "sku_id", "weekly_demand_mean_boxes", "cold_storage_requested", "max_lead_time_h", region]
-    out = lines[cols].rename(columns={region: "state", "weekly_demand_mean_boxes": "boxes"})
-    return out.to_dict(orient="records")
+    require_data()
+    with Session() as session:
+        rows = session.query(models.Order, models.Customer.state).join(models.Customer).order_by(models.Order.id).all()
+        return [{
+            "id": o.id, "customer_id": o.customer_id, "state": state, "sku_id": o.sku_id, "boxes": o.boxes,
+            "cold_storage_requested": int(o.cold_storage_requested), "max_lead_time_h": o.max_lead_time_h,
+            "status": o.status, "source": o.source, "created_at": o.created_at.isoformat(),
+        } for o, state in rows]
 
 
 class NewOrder(BaseModel):
@@ -161,9 +194,57 @@ class NewOrder(BaseModel):
 
 @app.post("/api/orders/new")
 def create_new_order(order: NewOrder):
-    data = require_data()
-    try:
-        data.add_order(**order.model_dump())
-    except DataError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from None
-    return {"message": "Order added. Plans now include it.", "order_lines": len(data.demand_lines())}
+    require_data()
+    with Session() as session:
+        try:
+            saved = store.add_order(session, **order.model_dump())
+        except DataError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+    reload_data()
+    return {"message": "Order saved. Plans now include it.", "id": saved.id, "order_lines": len(DATA.demand_lines())}
+
+
+@app.post("/api/import")
+async def import_workbook(file: UploadFile = File(...)):
+    """Replace the planning data with an uploaded competition workbook (.xlsx). Orders typed into the app are kept."""
+    if Session is None:
+        raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
+    name = os.path.basename(file.filename or "workbook.xlsx")
+    if not name.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=422, detail="Upload the workbook as an .xlsx file.")
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="The workbook is over 20 MB.")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "upload.xlsx")
+        with open(path, "wb") as f:
+            f.write(content)
+        try:
+            data = load_dataset(path, SAMPLE_DIR)
+        except DataError as e:
+            raise HTTPException(status_code=422, detail=f"This workbook can't be used: {e}") from None
+        except Exception as e:  # not a readable workbook at all
+            raise HTTPException(status_code=422, detail=f"This file couldn't be read as a workbook ({type(e).__name__}).") from None
+    with Session() as session:
+        counts = store.import_dataset(session, data, name)
+    reload_data()
+    return {"message": f"Imported {name}.", "counts": counts}
+
+
+@app.post("/api/import/sample")
+def import_sample():
+    """Go back to the made-up sample data."""
+    if Session is None:
+        raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
+    with Session() as session:
+        counts = store.import_dataset(session, load_dataset(None, SAMPLE_DIR), "sample data")
+    reload_data()
+    return {"message": "Sample data loaded.", "counts": counts}
+
+
+@app.get("/api/imports")
+def get_imports():
+    if Session is None:
+        return []
+    with Session() as session:
+        return store.import_history(session)

@@ -2,3 +2,7 @@ fastapi
 uvicorn
 pandas
 openpyxl
+sqlalchemy
+alembic
+python-multipart
+psycopg[binary]

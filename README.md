@@ -23,7 +23,17 @@ npm install
 npm run dev                      # http://localhost:5173
 ```
 
-The API reads `Dataset_Preliminary_Presentation_v10 (1).xlsx` from the repo root, or the workbook named in `GREENLOGISTICS_DATASET`. Without it, the API uses the made-up sample data in `data/sample/` (see its README for the sheets and columns), so the app still runs. `GET /api/status` shows which data is loaded. Keep the competition workbook out of git; `*.xlsx` is ignored.
+## Data and the database
+
+Everything lives in a database: farms, products, capacities, customers, vehicle types, hubs and orders. By default it is a SQLite file at `data/greenlogistics.db`, created on first start. Set `DATABASE_URL` to use PostgreSQL instead, for example `postgresql+psycopg://user:password@host/greenlogistics`. The schema is managed with Alembic and upgraded automatically when the API starts (`alembic upgrade head` does the same by hand).
+
+On the first start the database is filled from `Dataset_Preliminary_Presentation_v10 (1).xlsx` in the repo root (or the workbook named in `GREENLOGISTICS_DATASET`), or from the made-up sample data in `data/sample/` if there is no workbook. After that you can load a workbook three ways:
+
+- In the app: **Orders → Upload workbook**.
+- From the command line: `python -m db.importer "path/to/workbook.xlsx"` (no path loads the sample data).
+- Through the API: `POST /api/import` with the file.
+
+Every sheet is checked before anything is replaced. Orders typed into the app are kept across imports and restarts. Keep the competition workbook out of git; `*.xlsx` is ignored.
 
 The dashboard calls `http://127.0.0.1:8000` by default. To use another address, set `VITE_API_URL` in `frontend/.env`. To allow other dashboard addresses in the API, set `GREENLOGISTICS_ORIGINS` (comma separated).
 
@@ -41,6 +51,8 @@ cd frontend && npm run lint && npm run build
 | --- | --- |
 | `engine/` | Planning engine: data loading, farm allocation, Options A, B and C, hub selection, trip costs, scenarios |
 | `main.py` | FastAPI app over the engine |
+| `db/` | SQLAlchemy models, database setup, workbook importer |
+| `migrations/` | Alembic schema migrations |
 | `frontend/` | React dashboard: dispatch map, orders, fleet, what-if simulations |
 | `data/sample/` | Made-up dataset with the same sheets as the competition workbook |
 | `tests/` | Engine and API tests |
@@ -56,6 +68,7 @@ cd frontend && npm run lint && npm run build
 | `GET /api/compare?scenario=S0` | KPIs for every option side by side, same overrides |
 | `GET /api/compare/all` | Every preset scenario compared |
 | `GET /api/orders` | Order lines in use |
-| `POST /api/orders/new` | Add an order line (customer, product, boxes, location, cold chain, lead time) |
-
-Added orders live in memory until the API restarts. Saving them in a database is the next step.
+| `POST /api/orders/new` | Save an order line (customer, product, boxes, location, cold chain, lead time) |
+| `POST /api/import` | Upload a workbook (.xlsx) to replace the planning data |
+| `POST /api/import/sample` | Go back to the sample data |
+| `GET /api/imports` | Import history |
