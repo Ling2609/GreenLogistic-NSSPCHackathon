@@ -163,6 +163,38 @@ def get_compare(
     return compare(data, sc)
 
 
+SWEEPS = {
+    "deliveries_per_week": [1, 2, 3, 4, 5, 6, 7],
+    "demand_mult": [0.6, 0.8, 1.0, 1.2, 1.4, 1.6],
+    "fuel_price_rm": [1.5, 2.05, 2.5, 3.0, 3.5, 4.0],
+    "time_mult": [0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0],
+}
+_sweep_cache: dict = {}
+
+
+@app.get("/api/sweep")
+def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0"):
+    """Cost, CO2 and trips for every option as one setting moves across its range."""
+    data = require_data()
+    if param not in SWEEPS:
+        raise HTTPException(status_code=404, detail=f"Can't sweep {param}. Use one of {', '.join(SWEEPS)}.")
+    key = (id(data), param, scenario.upper())
+    if key not in _sweep_cache:
+        points = []
+        for v in SWEEPS[param]:
+            c = compare(data, get_scenario(scenario, **{param: v}))
+            points.append({
+                "value": v,
+                "options": {o: {k: s[k] for k in ("cost_rm", "co2_kg", "trucks", "km", "unserved_boxes", "on_time_pct")}
+                            for o, s in c["options"].items()},
+                "hubs_opened": c["hubs_opened"],
+            })
+        if len(_sweep_cache) > 64:
+            _sweep_cache.clear()
+        _sweep_cache[key] = {"param": param, "scenario": scenario.upper(), "points": points}
+    return _sweep_cache[key]
+
+
 @app.get("/api/compare/all")
 def get_compare_all():
     data = require_data()

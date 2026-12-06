@@ -2,6 +2,7 @@ import { Truck } from 'lucide-react'
 import { useApi } from './api'
 import { Page, Card, ErrorBox } from './ui'
 import { optionColors, optionNames, rm } from './theme'
+import { GroupedBarChart } from './charts'
 
 function FleetPage() {
   const catalog = useApi('/api/catalog')
@@ -41,6 +42,17 @@ function FleetPage() {
           </table>
         </div>
       </Card>
+      {cmp.data && vehicles.length > 0 && (
+        <Card>
+          <GroupedBarChart title="Truck trips per week by vehicle type, normal week"
+            series={options.map(([o]) => ({ id: o, label: optionNames[o], color: optionColors[o] }))}
+            groups={vehicles.map(v => ({
+              id: v.vehicle_type_id, label: v.vehicle_name || v.vehicle_type_id,
+              values: Object.fromEntries(options.map(([o, s]) => [o, s.trucks_by_type[v.vehicle_type_id] || 0])),
+            }))}
+            tipFmt={v => `${v} trips`} height={240} />
+        </Card>
+      )}
       <p className="small muted">Registering individual trucks, drivers and their availability comes in a later update.</p>
     </Page>
   )

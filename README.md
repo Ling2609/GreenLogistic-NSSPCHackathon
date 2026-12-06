@@ -67,6 +67,7 @@ cd frontend && npm run lint && npm run build
 | `GET /api/plan?option=B&scenario=S0` | Full plan with routes, stops, KPIs and unserved orders. Accepts `demand_mult`, `time_mult`, `fuel_price_rm`, `yield_shock`, `deliveries_per_week` overrides, and `hubs=H_CH,H_KV` to fix Option C's hubs |
 | `GET /api/compare?scenario=S0` | KPIs for every option side by side, same overrides |
 | `GET /api/compare/all` | Every preset scenario compared |
+| `GET /api/sweep?param=deliveries_per_week` | Every option re-planned across a range of one setting (`deliveries_per_week`, `demand_mult`, `fuel_price_rm`, `time_mult`), for the trend charts |
 | `GET /api/orders` | Order lines in use |
 | `POST /api/orders/new` | Save an order line (customer, product, boxes, location, cold chain, lead time) |
 | `POST /api/import` | Upload a workbook (.xlsx) to replace the planning data |

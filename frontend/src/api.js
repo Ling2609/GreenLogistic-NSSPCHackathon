@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react'
 // One place for the API address. Set VITE_API_URL in frontend/.env to point somewhere else.
 export const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 
-const TIMEOUT_MS = 10000
+// Comparing every scenario re-plans all options, so allow time for it
+const TIMEOUT_MS = 30000
 
 // fetch JSON from the API. Throws an Error with a readable message when the
 // API is down, slow, or answers with an error.
