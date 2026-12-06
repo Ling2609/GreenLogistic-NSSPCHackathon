@@ -23,6 +23,24 @@ npm install
 npm run dev                      # http://localhost:5173
 ```
 
+## Deploy with Docker
+
+One command starts PostgreSQL, the API and the dashboard (nginx, which also passes `/api` to the API):
+
+```bash
+cp .env.example .env        # set POSTGRES_PASSWORD; GREENLOGISTICS_DEMO_USERS=0 once real accounts exist
+docker compose up -d --build
+# open http://localhost:8080
+```
+
+The database lives in the `pgdata` volume, so plans, orders and accounts survive restarts and rebuilds. To add a real account:
+
+```bash
+docker compose exec api python -m db.users create --email ali@coop.my --name "Ali" --role dispatcher
+```
+
+For road distances, run the build commands under [Road distances and routing](#road-distances-and-routing) inside a new `./osrm` folder, set `GREENLOGISTICS_OSRM_URL=http://osrm:5000` in `.env`, and start with `docker compose --profile osrm up -d`. To put it on the internet, run it behind a reverse proxy with HTTPS, such as Caddy or your host's load balancer, pointed at port 8080.
+
 ## Data and the database
 
 Everything lives in a database: farms, products, capacities, customers, vehicle types, hubs and orders. By default it is a SQLite file at `data/greenlogistics.db`, created on first start. Set `DATABASE_URL` to use PostgreSQL instead, for example `postgresql+psycopg://user:password@host/greenlogistics`. The schema is managed with Alembic and upgraded automatically when the API starts (`alembic upgrade head` does the same by hand).
@@ -55,7 +73,8 @@ On a fresh database the API adds one demo account per role, all with the passwor
 1. Orders come in as **Waiting to confirm** (from the workbook, a buyer, or the dispatcher).
 2. The dispatcher confirms them on the Orders page (one by one or **Confirm all**).
 3. On **Today's dispatch**, pick an option and plan the confirmed orders. Each run gets an available truck of the right type from the Fleet page; orders move to **On a truck plan**, or **No supply** if no farm could cover them.
-4. **Send out** a run when it leaves (orders go **On the road**) and **Mark completed** when it's delivered (orders become **Delivered** once every run carrying them is done). Drivers do the same from **My runs** on their phone.
+4. **Send out** a run when it leaves (orders go **On the road**) and **Mark completed** when it's delivered (orders become **Delivered** once every run carrying them is done).
+5. Drivers work from **My runs** on their phone: start the run, open turn-by-turn directions to each stop, and tap **Delivered** at each customer. Orders become **Delivered** stop by stop, and the run completes itself after the last stop. The page refreshes every minute and whenever the phone comes back to the app.
 
 Buyers can cancel their own orders until they're confirmed; the dispatcher can cancel any open order. Cancelled orders leave every plan and what-if.
 

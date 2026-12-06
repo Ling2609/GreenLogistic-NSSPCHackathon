@@ -1,0 +1,52 @@
+# GreenLogistics: database, API and dashboard. Start with `docker compose up -d --build`,
+# then open http://localhost:8080. Settings come from a .env file next to this one (see .env.example).
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: greenlogistics
+      POSTGRES_USER: greenlogistics
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-greenlogistics}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U greenlogistics -d greenlogistics"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://greenlogistics:${POSTGRES_PASSWORD:-greenlogistics}@db:5432/greenlogistics
+      GREENLOGISTICS_DEMO_USERS: ${GREENLOGISTICS_DEMO_USERS:-1}
+      GREENLOGISTICS_OSRM_URL: ${GREENLOGISTICS_OSRM_URL:-}
+      GREENLOGISTICS_SOLVER: ${GREENLOGISTICS_SOLVER:-ortools}
+      GREENLOGISTICS_ORIGINS: ${GREENLOGISTICS_ORIGINS:-http://localhost:8080}
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:80"
+
+  # Optional road distances. Prepare ./osrm first (see the README), then:
+  #   GREENLOGISTICS_OSRM_URL=http://osrm:5000 docker compose --profile osrm up -d
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend
+    profiles: ["osrm"]
+    restart: unless-stopped
+    command: osrm-routed --algorithm mld /data/malaysia-singapore-brunei-latest.osrm
+    volumes:
+      - ./osrm:/data:ro
+
+volumes:
+  pgdata:

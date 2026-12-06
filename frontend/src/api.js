@@ -66,5 +66,7 @@ export function useApi(path) {
 
   const current = state.path === path
   const reload = () => { setState(s => ({ ...s, path: null, data: null, error: '' })); setReloadKey(k => k + 1) }
-  return { data: current ? state.data : null, previous: state.last, error: current ? state.error : '', loading: !current, reload }
+  // refresh: fetch again but keep showing the current data until the answer arrives
+  const refresh = () => setReloadKey(k => k + 1)
+  return { data: current ? state.data : null, previous: state.last, error: current ? state.error : '', loading: !current, reload, refresh }
 }
