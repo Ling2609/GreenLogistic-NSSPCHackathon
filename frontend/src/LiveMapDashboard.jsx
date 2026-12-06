@@ -1,175 +1,174 @@
-import { useState, useEffect } from 'react'
-import { MapContainer, TileLayer, Marker, Popup, Polyline, Tooltip } from 'react-leaflet'
+import { useState } from 'react'
+import { MapContainer, TileLayer, CircleMarker, Polyline, Tooltip } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
-import { apiFetch } from './api'
-import L from 'leaflet'
-import markerIcon from 'leaflet/dist/images/marker-icon.png'
-import markerShadow from 'leaflet/dist/images/marker-shadow.png'
+import { useApi } from './api'
+import { Kpi } from './ui'
+import { colors, optionColors, rm, num, buttonStyle, inputStyle, th, td } from './theme'
 
-const DefaultIcon = L.icon({
-  iconUrl: markerIcon, shadowUrl: markerShadow,
-  iconAnchor: [12, 41], popupAnchor: [1, -34]
-})
-L.Marker.prototype.options.icon = DefaultIcon
+const runPalette = ['#FF5733', '#33FF57', '#3357FF', '#F333FF', '#FFB533', '#33E0FF', '#FF33A8', '#B5FF33']
 
-const FarmIcon = new L.Icon({
-  iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-green.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
-  iconSize: [25, 41], iconAnchor: [12, 41], popupAnchor: [1, -34]
-});
+function LiveMapDashboard() {
+  const [option, setOption] = useState('B')
+  const [scenario, setScenario] = useState('S0')
+  const [selectedRun, setSelectedRun] = useState(null)
 
-const routeColors = ['#FF5733', '#33FF57', '#3357FF', '#F333FF', '#FFB533'];
+  const meta = useApi('/api/scenarios')
+  const planReq = useApi(`/api/plan?option=${option}&scenario=${scenario}`)
+  const compareReq = useApi(`/api/compare?scenario=${scenario}`)
 
-function LiveMapDashboard() { 
-  const [orders, setOrders] = useState([])
-  const [routingData, setRoutingData] = useState(null)
-  const [status, setStatus] = useState('loading') // 'loading' | 'ready' | 'error'
-  const [error, setError] = useState('')
-  const [reloadKey, setReloadKey] = useState(0)
+  const data = planReq.data
+  const summary = data?.summary
+  const cmp = compareReq.data
+  const options = meta.data ? Object.keys(meta.data.options) : ['A', 'B']
+  const saving = cmp && option !== 'A' ? cmp.savings_vs_A[option] : null
 
-  useEffect(() => {
-    let cancelled = false
-    Promise.all([apiFetch('/api/orders/pending'), apiFetch('/api/routes/optimized')])
-      .then(([orderData, routeData]) => {
-        if (cancelled) return
-        setOrders(orderData)
-        setRoutingData(routeData)
-        setStatus('ready')
-      })
-      .catch(err => {
-        if (cancelled) return
-        setError(err.message)
-        setStatus('error')
-      })
-    return () => { cancelled = true }
-  }, [reloadKey])
-
-  const retry = () => {
-    setStatus('loading')
-    setError('')
-    setReloadKey(k => k + 1)
-  }
-
-  let totalBoxes = 0;
-  let totalStops = 0;
-  let totalTrucks = 0;
-  let estimatedCostRM = 0;
-
-  if (routingData) {
-    totalTrucks = routingData.milk_runs.length;
-    routingData.milk_runs.forEach(route => {
-      totalBoxes += route.total_load;
-      totalStops += route.stops;
-    });
-    estimatedCostRM = totalTrucks * 350; 
-  }
+  const customers = new Map()
+  data?.runs.forEach(r => r.stops.forEach(s => {
+    const c = customers.get(s.customer_id) || { ...s, boxes: 0, runs: [] }
+    c.boxes += s.boxes
+    c.on_time = c.on_time && s.on_time
+    c.runs.push(r.run_id)
+    customers.set(s.customer_id, c)
+  }))
 
   return (
-    <div style={{ display: 'flex', height: '100%', width: '100%', backgroundColor: '#1e1e2f', color: 'white', fontFamily: 'sans-serif' }}>
-      
-      {/* --- LEFT COLUMN: SHRUNK SIDEBAR --- */}
-      {/* Reduced width from 350px to 260px, reduced padding */}
-      <div style={{ width: '260px', padding: '15px', backgroundColor: '#2a2a40', borderRight: '1px solid #444', display: 'flex', flexDirection: 'column', gap: '12px', overflowY: 'auto' }}>
-        
+    <div style={{ display: 'flex', height: '100%', width: '100%', backgroundColor: colors.bg, color: 'white', fontFamily: 'sans-serif' }}>
+      <div style={{ width: '290px', padding: '15px', backgroundColor: colors.panel, borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', gap: '10px', overflowY: 'auto' }}>
         <div>
-          <h2 style={{ color: '#A9D08E', margin: '0 0 5px 0', fontSize: '18px' }}>🥬 GreenLogistics AI</h2>
-          <p style={{ margin: 0, color: '#aaa', fontSize: '12px' }}>Daily Master Dispatch Plan</p>
-        </div>
-        
-        <hr style={{ borderColor: '#444', width: '100%', margin: '5px 0' }} />
-
-        {/* KPI Cards: Replaced <h1> with smaller, tighter custom fonts */}
-        <div style={{ backgroundColor: '#1e1e2f', padding: '12px', borderRadius: '8px', borderLeft: '4px solid #3357FF' }}>
-          <div style={{ color: '#aaa', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Fleet Needed</div>
-          <div style={{ fontSize: '22px', fontWeight: 'bold', marginTop: '4px' }}>{totalTrucks} Trucks</div>
+          <h2 style={{ color: colors.green, margin: '0 0 5px 0', fontSize: '18px' }}>Dispatch plan</h2>
+          <p style={{ margin: 0, color: colors.muted, fontSize: '12px' }}>{data ? data.description : 'Pick a distribution option and scenario.'}</p>
         </div>
 
-        <div style={{ backgroundColor: '#1e1e2f', padding: '12px', borderRadius: '8px', borderLeft: '4px solid #33FF57' }}>
-          <div style={{ color: '#aaa', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Cargo Volume</div>
-          <div style={{ fontSize: '22px', fontWeight: 'bold', marginTop: '4px' }}>{totalBoxes} Boxes</div>
+        <div role="group" aria-label="Distribution option" style={{ display: 'flex', gap: '6px' }}>
+          {options.map(o => (
+            <button key={o} type="button" aria-pressed={option === o} onClick={() => { setOption(o); setSelectedRun(null) }}
+              title={meta.data?.options[o]}
+              style={{ ...buttonStyle(option === o), flex: 1, backgroundColor: option === o ? optionColors[o] : '#444', color: option === o ? '#111' : 'white' }}>
+              Option {o}
+            </button>
+          ))}
         </div>
 
-        <div style={{ backgroundColor: '#1e1e2f', padding: '12px', borderRadius: '8px', borderLeft: '4px solid #FF5733' }}>
-          <div style={{ color: '#aaa', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Est. Daily Cost</div>
-          <div style={{ fontSize: '22px', fontWeight: 'bold', marginTop: '4px' }}>RM {estimatedCostRM}</div>
-        </div>
+        <label style={{ fontSize: '12px', color: colors.muted }}>
+          Scenario
+          <select value={scenario} onChange={e => { setScenario(e.target.value); setSelectedRun(null) }} style={{ ...inputStyle, marginTop: '4px', padding: '8px' }}>
+            {(meta.data?.scenarios || [{ id: 'S0', name: 'Normal week' }]).map(s => (
+              <option key={s.id} value={s.id}>{s.id}: {s.name}</option>
+            ))}
+          </select>
+        </label>
 
-        <div style={{ backgroundColor: '#1e1e2f', padding: '12px', borderRadius: '8px', borderLeft: '4px solid #F333FF' }}>
-          <div style={{ color: '#aaa', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Customers Served</div>
-          <div style={{ fontSize: '22px', fontWeight: 'bold', marginTop: '4px' }}>{totalStops} Stops</div>
-        </div>
+        {summary && (
+          <>
+            <Kpi label="Total cost" value={rm(summary.cost_rm)} hint={`${rm(summary.cost_per_box_rm)} per box`} accent={colors.red} />
+            {saving && (
+              <Kpi label="Saving vs Option A" value={rm(saving.cost_rm)}
+                hint={`${num(saving.co2_kg)} kg CO2 and ${num(saving.trucks)} trucks less`} accent={colors.green} />
+            )}
+            <Kpi label="Trucks" value={num(summary.trucks)}
+              hint={Object.entries(summary.trucks_by_type).map(([k, v]) => `${v} ${k}`).join(', ')} accent={colors.blue} />
+            <Kpi label="Distance and CO2" value={`${num(summary.km)} km`} hint={`${num(summary.co2_kg)} kg CO2, ${num(summary.fuel_l)} L diesel`} accent="#F333FF" />
+            <Kpi label="Boxes delivered" value={num(summary.boxes)}
+              hint={`${summary.on_time_pct}% of stops on time, ${num(summary.spoiled_boxes, 1)} boxes spoiled`} accent="#33FF57" />
+            <Kpi label="Unserved" value={`${num(summary.unserved_boxes)} boxes`}
+              hint={summary.unserved_boxes ? 'Not enough farm supply. See the list below the map.' : 'Every order is covered.'}
+              accent={summary.unserved_boxes ? colors.amber : '#555'} />
+          </>
+        )}
       </div>
 
-      {/* --- RIGHT COLUMN: THE MAP --- */}
-      {/* Reduced padding around the map */}
-      <div style={{ flex: 1, padding: '15px', display: 'flex', flexDirection: 'column' }}>
-        <h3 style={{ margin: '0 0 10px 0', fontSize: '16px', fontWeight: 'normal', color: '#ccc' }}>Live AI Fleet Routing Monitor</h3>
-        
-        <div style={{ flex: 1, borderRadius: '10px', overflow: 'hidden', border: '1px solid #444', position: 'relative' }}>
-          {status !== 'ready' && (
-            <div role={status === 'error' ? 'alert' : 'status'} style={{ position: 'absolute', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(30, 30, 47, 0.85)', padding: '20px' }}>
-              {status === 'loading' ? (
-                <div style={{ color: '#ccc', fontSize: '15px' }}>Loading orders and routes…</div>
-              ) : (
-                <div style={{ maxWidth: '420px', textAlign: 'center', backgroundColor: '#2a2a40', border: '1px solid #FF5733', borderRadius: '10px', padding: '20px' }}>
+      <div style={{ flex: 1, padding: '15px', display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0, overflowY: 'auto' }}>
+        <div style={{ height: '62vh', minHeight: '360px', borderRadius: '10px', overflow: 'hidden', border: `1px solid ${colors.border}`, position: 'relative', flexShrink: 0 }}>
+          {!data && (
+            <div role={planReq.error ? 'alert' : 'status'} style={{ position: 'absolute', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(30, 30, 47, 0.85)', padding: '20px' }}>
+              {planReq.error ? (
+                <div style={{ maxWidth: '420px', textAlign: 'center', backgroundColor: colors.panel, border: `1px solid ${colors.red}`, borderRadius: '10px', padding: '20px' }}>
                   <div style={{ color: '#FF8a70', fontWeight: 'bold', marginBottom: '8px' }}>Dispatch data didn't load</div>
-                  <div style={{ color: '#ccc', fontSize: '13px', marginBottom: '15px' }}>{error}</div>
-                  <button type="button" onClick={retry} style={{ padding: '8px 18px', backgroundColor: '#3357FF', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Try again</button>
+                  <div style={{ color: '#ccc', fontSize: '13px', marginBottom: '15px' }}>{planReq.error}</div>
+                  <button type="button" onClick={() => { planReq.reload(); compareReq.reload(); meta.reload() }} style={buttonStyle()}>Try again</button>
                 </div>
+              ) : (
+                <div style={{ color: '#ccc', fontSize: '15px' }}>Planning routes…</div>
               )}
             </div>
           )}
-          <MapContainer center={[3.8, 101.5]} zoom={8} style={{ height: '100%', width: '100%' }}>
-            
+          <MapContainer center={[3.8, 101.5]} zoom={7} style={{ height: '100%', width: '100%' }}>
             <TileLayer
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             />
-
-            {orders.map(order => (
-              <Marker key={order.customer_id} position={[order.lat, order.lon]}>
-                <Popup>
-                  <div style={{ color: 'black', minWidth: '120px' }}>
-                    <h4 style={{ margin: '0 0 5px 0', borderBottom: '1px solid #ccc', fontSize: '14px' }}>{order.customer_id} ({order.state})</h4>
-                    <p style={{ margin: '0', fontSize: '13px' }}><strong>Demand:</strong> {order.total_boxes} boxes</p>
-                  </div>
-                </Popup>
-              </Marker>
+            {data?.runs.map((r, i) => {
+              const dim = selectedRun && selectedRun !== r.run_id
+              return (
+                <Polyline key={r.run_id} positions={r.path} eventHandlers={{ click: () => setSelectedRun(r.run_id) }}
+                  pathOptions={{ color: runPalette[i % runPalette.length], weight: selectedRun === r.run_id ? 6 : 3, opacity: dim ? 0.15 : 0.8, dashArray: r.cold ? null : '8, 8' }}>
+                  <Tooltip sticky>
+                    <strong>{r.run_id}</strong> ({r.vehicle_type})<br />
+                    {r.farm_id} to {r.region}: {r.stops.length} stops, {r.boxes} boxes<br />
+                    {num(r.km)} km, {rm(r.cost_rm)}
+                  </Tooltip>
+                </Polyline>
+              )
+            })}
+            {[...customers.values()].map(c => (
+              <CircleMarker key={c.customer_id} center={[c.lat, c.lon]} radius={6}
+                pathOptions={{ color: '#fff', weight: 1, fillColor: c.on_time ? '#6FA8FF' : colors.red, fillOpacity: 0.9 }}>
+                <Tooltip>{c.customer_id}: {c.boxes} boxes on {c.runs.length} run(s)</Tooltip>
+              </CircleMarker>
             ))}
-
-            {routingData && (
-              <>
-                <Marker position={[routingData.farm.lat, routingData.farm.lon]} icon={FarmIcon}>
-                  <Popup><b>🌾 Origin: {routingData.farm.name}</b></Popup>
-                </Marker>
-
-                {routingData.milk_runs.map((route, index) => (
-                  <Polyline 
-                    key={route.region} 
-                    positions={route.path} 
-                    pathOptions={{ 
-                      color: routeColors[index % routeColors.length], 
-                      weight: 4,  // slightly thinner line
-                      opacity: 0.8,
-                      dashArray: '8, 8'
-                    }} 
-                  >
-                    <Tooltip sticky>
-                      <div style={{ fontSize: '13px' }}>
-                        <strong>Route: {route.region}</strong><br/>
-                        🚚 Total Load: {route.total_load} boxes<br/>
-                        📍 Customers: {route.stops}
-                      </div>
-                    </Tooltip>
-                  </Polyline>
-                ))}
-              </>
-            )}
-
+            {data?.farms.map(f => (
+              <CircleMarker key={f.farm_id} center={[f.lat, f.lon]} radius={10}
+                pathOptions={{ color: '#111', weight: 2, fillColor: colors.green, fillOpacity: 1 }}>
+                <Tooltip>Farm {f.farm_id}: {f.farm_name}</Tooltip>
+              </CircleMarker>
+            ))}
           </MapContainer>
         </div>
+
+        <div style={{ color: colors.muted, fontSize: '12px' }}>
+          Green dots are farms, blue dots are customers (red if late). Solid lines are refrigerated trucks, dashed lines are ambient. Click a route or a row to highlight it.
+        </div>
+
+        {data && (
+          <div style={{ backgroundColor: colors.panel, borderRadius: '10px', border: `1px solid ${colors.border}`, overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead>
+                <tr>
+                  {['Run', 'From', 'Region', 'Vehicle', 'Stops', 'Boxes', 'km', 'Hours', 'Cost', 'On time'].map(h => <th key={h} style={th}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {data.runs.map(r => (
+                  <tr key={r.run_id} onClick={() => setSelectedRun(selectedRun === r.run_id ? null : r.run_id)}
+                    style={{ cursor: 'pointer', backgroundColor: selectedRun === r.run_id ? '#3a3a5a' : 'transparent' }}>
+                    <td style={td}>{r.run_id}</td>
+                    <td style={td}>{r.farm_id}</td>
+                    <td style={td}>{r.region}</td>
+                    <td style={td}>{r.vehicle_type}</td>
+                    <td style={td}>{r.stops.map(s => s.customer_id).join(', ')}</td>
+                    <td style={td}>{r.boxes}</td>
+                    <td style={td}>{num(r.km)}</td>
+                    <td style={td}>{num(r.hours, 1)}</td>
+                    <td style={td}>{rm(r.cost_rm)}</td>
+                    <td style={{ ...td, color: r.on_time ? colors.green : colors.red }}>{r.on_time ? 'Yes' : 'Late'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {data && data.unserved.length > 0 && (
+          <div style={{ backgroundColor: colors.panel, borderRadius: '10px', border: `1px solid ${colors.amber}`, padding: '12px 15px' }}>
+            <div style={{ color: colors.amber, fontWeight: 'bold', marginBottom: '6px' }}>Orders that can't be fully served</div>
+            <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', color: '#ccc' }}>
+              {data.unserved.map((u, i) => (
+                <li key={i}>{u.customer_id} needs {u.boxes} more boxes of {u.sku_id}: {u.reason}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
-      
     </div>
   )
 }

@@ -1,2 +1,6 @@
-farm_id,lat,lon,state
-FARM_CAMERON_01,4.4721,101.3801,Pahang
+farm_id,farm_name,location_id,lat,lon,state
+F_CH01,Cameron Highlands Co-op A,LOC_CH,4.4721,101.3801,Pahang
+F_CH02,Cameron Highlands Co-op B,LOC_CH,4.5102,101.4207,Pahang
+F_BB01,Bukit Bendera Growers,LOC_BB,5.4249,100.2690,Penang
+F_AH01,Air Hitam Smallholders,LOC_AH,1.9800,103.1750,Johor
+F_GT01,Genting Valley Farm,LOC_GT,3.4235,101.7932,Pahang
