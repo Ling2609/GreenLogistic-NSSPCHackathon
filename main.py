@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from engine import OPTIONS, SCENARIOS, compare, load_dataset, plan, scenario_by_id
 from engine.data import DataError
+from engine.routing import solver_name
+from engine import geo
 from engine.hubs import candidate_hubs
 from db import models
 from db.session import database_url, make_engine, make_sessionmaker, migrate
@@ -49,6 +51,7 @@ def reload_data():
     global DATA, DATA_ERROR
     with Session() as session:
         DATA = store.load_from_db(session)
+    geo.prefetch(geo.dataset_points(DATA))  # road distances from OSRM when GREENLOGISTICS_OSRM_URL is set
     DATA_ERROR = None
 
 
@@ -205,6 +208,8 @@ def get_status():
         "database": database_url().split(":", 1)[0].split("+", 1)[0],
         "error": DATA_ERROR,
         "order_lines": lines,
+        "distances": geo.distance_source(),
+        "solver": solver_name(),
     }
 
 

@@ -6,3 +6,4 @@ sqlalchemy
 alembic
 python-multipart
 psycopg[binary]
+ortools

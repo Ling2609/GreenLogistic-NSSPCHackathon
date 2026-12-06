@@ -14,9 +14,25 @@ const sliders = [
   { key: 'yield_shock', label: 'Supply left at the hit farms', min: 0.1, max: 1, step: 0.05, fmt: v => `${Math.round(v * 100)}%` },
 ]
 
+function MethodNote({ status }) {
+  const road = status.distances?.source === 'osrm'
+  return (
+    <p className="small muted method-note">
+      {road
+        ? 'Distances come from the road network (OSRM).'
+        : `Distances are straight-line estimates times ${status.distances?.road_factor ?? 1.3} for road detours.`}
+      {' '}
+      {status.solver === 'ortools'
+        ? 'Truck routes are optimised with OR-Tools, keeping the simple nearest-stop plan whenever it is cheaper.'
+        : 'Truck routes visit the nearest stop that still fits next.'}
+    </p>
+  )
+}
+
 function SettingsPage() {
   const meta = useApi('/api/scenarios')
   const all = useApi('/api/compare/all')
+  const status = useApi('/api/status')
   const [scenarioId, setScenarioId] = useState('S0')
   const [overrides, setOverrides] = useState({})
   // Re-plan once the slider settles instead of on every step
@@ -139,6 +155,7 @@ function SettingsPage() {
           </div>
         )}
       </Card>
+      {status.data && <MethodNote status={status.data} />}
     </Page>
   )
 }
