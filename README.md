@@ -59,6 +59,25 @@ On a fresh database the API adds one demo account per role, all with the passwor
 
 Buyers can cancel their own orders until they're confirmed; the dispatcher can cancel any open order. Cancelled orders leave every plan and what-if.
 
+## Road distances and routing
+
+**Distances.** Out of the box, road distance is the straight-line distance times 1.3 for detours. For real road distances, run an [OSRM](https://project-osrm.org) server with the Malaysia extract and point the API at it:
+
+```bash
+# one-off: build the routing data (about 10 minutes)
+wget https://download.geofabrik.de/asia/malaysia-singapore-brunei-latest.osm.pbf
+docker run -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend osrm-extract -p /opt/car.lua /data/malaysia-singapore-brunei-latest.osm.pbf
+docker run -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend osrm-partition /data/malaysia-singapore-brunei-latest.osrm
+docker run -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend osrm-customize /data/malaysia-singapore-brunei-latest.osrm
+docker run -d -p 5000:5000 -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend osrm-routed --algorithm mld /data/malaysia-singapore-brunei-latest.osrm
+
+GREENLOGISTICS_OSRM_URL=http://localhost:5000 uvicorn main:app --reload --port 8000
+```
+
+The API fetches one distance matrix for every farm, customer and hub when the data loads, and again only when new places appear. If OSRM can't be reached, it logs a warning and keeps the estimate. `/api/status` and the What-if page say which one is in use.
+
+**Routes.** Which customers share a truck, and in what order, is solved with [Google OR-Tools](https://developers.google.com/optimization/routing) when it's installed: it minimises the real trip cost (fixed cost per truck plus diesel and maintenance per km) with truck capacity and each order's lead time. The simple nearest-stop plan is always built too, and the cheaper of the two is kept, so a plan never gets worse. On the sample data this saves about 0.5% on milk runs; savings grow with more stops per region. Set `GREENLOGISTICS_SOLVER=greedy` to use only the nearest-stop plan, or `GREENLOGISTICS_SOLVER_SECONDS` (default 1) to cap the search time per route group.
+
 ## Tests
 
 ```bash

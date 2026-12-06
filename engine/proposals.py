@@ -10,6 +10,7 @@ from .allocate import Allocation, allocate
 from .costs import trip_cost, spoiled_boxes
 from .data import Dataset
 from .geo import road_km
+from .routing import Fleet, build_tours
 from .scenarios import Scenario
 
 OPTIONS = {
@@ -166,21 +167,12 @@ def _split_stops(allocs: list, cap: int) -> list[dict]:
 
 def _milk_runs(data: Dataset, sc: Scenario, option: str, origin: tuple, region: str, cold: bool, allocs: list,
                runs: list, *, start_h: float = 0.0, leg: str = "direct") -> None:
-    """Capacitated nearest neighbour from origin (id, lat, lon): start a truck, add the nearest stop that still fits."""
+    """Shared trucks from origin (id, lat, lon) to the customers in allocs. engine.routing picks which
+    stops share a truck and their order (OR-Tools when installed, nearest neighbour otherwise)."""
     vtype = _vehicle_for(data, cold, sum(a.boxes for a in allocs))
-    cap = int(data.vehicle(vtype)["capacity_boxes"])
-    pending = _split_stops(allocs, cap)
-    while pending:
-        cur, load, stops = (origin[1], origin[2]), 0, []
-        while True:
-            fits = [p for p in pending if load + p["boxes"] <= cap]
-            if not fits:
-                break
-            nxt = min(fits, key=lambda p: road_km(cur[0], cur[1], p["lat"], p["lon"]))
-            pending.remove(nxt)
-            stops.append(nxt)
-            load += nxt["boxes"]
-            cur = (nxt["lat"], nxt["lon"])
+    v = data.vehicle(vtype)
+    fleet = Fleet(v, fuel_price_rm=sc.fuel_price_rm, time_mult=sc.time_mult, round_trip=sc.round_trip, start_h=start_h)
+    for stops in build_tours((origin[1], origin[2]), _split_stops(allocs, fleet.cap), fleet):
         runs.append(_build_run(data, sc, option, f"{option}{len(runs) + 1}", origin, region, vtype, cold, stops,
                                start_h=start_h, leg=leg))
 
