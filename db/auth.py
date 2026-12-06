@@ -100,6 +100,13 @@ def ensure_demo_users(session: Session) -> bool:
     """On an empty users table, add one demo account per role (password: greenlogistics)."""
     if session.scalar(select(m.User).limit(1)):
         return False
-    for u in DEMO_USERS:
-        create_user(session, password=DEMO_PASSWORD, **u)
+    created = {u["role"]: create_user(session, password=DEMO_PASSWORD, **u) for u in DEMO_USERS}
+    # A small demo fleet so dispatching has trucks to hand out
+    types = {v.vehicle_type_id for v in session.scalars(select(m.VehicleType))}
+    demo_fleet = [("VAN 101", "VAN_AMB", None), ("VAN 102", "VAN_AMB", None), ("LRY 201", "LORRY_AMB", None),
+                  ("RFR 301", "REEFER_TRK", created["driver"].id), ("RFR 302", "REEFER_TRK", None)]
+    for plate, vtype, driver in demo_fleet:
+        if vtype in types and not session.get(m.Truck, plate):
+            session.add(m.Truck(truck_id=plate, vehicle_type_id=vtype, driver_id=driver, base="F_CH01"))
+    session.commit()
     return True

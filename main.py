@@ -16,6 +16,7 @@ from db import models
 from db.session import database_url, make_engine, make_sessionmaker, migrate
 from db import store
 from db import auth
+from db import lifecycle
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -351,6 +352,175 @@ def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))
     out = {"message": "Order saved. Plans now include it.", "id": saved.id}
     if user.role == "dispatcher":
         out["order_lines"] = len(DATA.demand_lines())
+    return out
+
+
+class StatusChange(BaseModel):
+    status: str
+
+
+@app.patch("/api/orders/{order_id}")
+def change_order(order_id: int, body: StatusChange, user=Depends(allow("dispatcher", "buyer"))):
+    """Confirm, cancel or reopen an order. Buyers can only cancel their own pending orders."""
+    require_data()
+    with Session() as session:
+        order = session.get(models.Order, order_id)
+        if order is None or (user.role == "buyer" and order.customer_id != user.customer_id):
+            raise HTTPException(status_code=404, detail="No such order.")
+        if user.role == "buyer" and not (order.status == "PENDING" and body.status == "CANCELLED"):
+            raise HTTPException(status_code=403, detail="You can cancel an order until it's confirmed. After that, ask the dispatcher.")
+        try:
+            lifecycle.change_status(session, order, body.status.upper())
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        status = order.status
+    reload_data()
+    return {"id": order_id, "status": status}
+
+
+@app.post("/api/orders/confirm-pending")
+def confirm_pending(user=Depends(allow("dispatcher"))):
+    require_data()
+    with Session() as session:
+        n = lifecycle.confirm_pending(session)
+    return {"message": f"Confirmed {n} orders.", "confirmed": n}
+
+
+class TruckIn(BaseModel):
+    truck_id: str = Field(min_length=1, max_length=40)
+    vehicle_type_id: str
+    base: Optional[str] = None
+    driver_id: Optional[int] = None
+
+
+class TruckUpdate(BaseModel):
+    status: Optional[str] = None
+    driver_id: Optional[int] = None
+    base: Optional[str] = None
+
+
+def truck_dict(t):
+    return {"truck_id": t.truck_id, "vehicle_type_id": t.vehicle_type_id, "base": t.base, "driver_id": t.driver_id, "status": t.status}
+
+
+@app.get("/api/trucks")
+def list_trucks(user=Depends(allow(*PLANNERS))):
+    with Session() as session:
+        return [truck_dict(t) for t in session.query(models.Truck).order_by(models.Truck.truck_id)]
+
+
+def _check_driver(session, driver_id):
+    if driver_id is None:
+        return
+    d = session.get(models.User, driver_id)
+    if d is None or d.role != "driver":
+        raise HTTPException(status_code=422, detail="Pick a driver account for the truck.")
+
+
+@app.post("/api/trucks")
+def add_truck(body: TruckIn, user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        plate = body.truck_id.strip().upper()
+        if session.get(models.Truck, plate):
+            raise HTTPException(status_code=422, detail=f"Truck {plate} is already registered.")
+        if session.get(models.VehicleType, body.vehicle_type_id) is None:
+            raise HTTPException(status_code=422, detail=f"Unknown vehicle type {body.vehicle_type_id}.")
+        _check_driver(session, body.driver_id)
+        t = models.Truck(truck_id=plate, vehicle_type_id=body.vehicle_type_id, base=body.base, driver_id=body.driver_id)
+        session.add(t)
+        session.commit()
+        return truck_dict(t)
+
+
+@app.patch("/api/trucks/{truck_id}")
+def update_truck(truck_id: str, body: TruckUpdate, user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        t = session.get(models.Truck, truck_id.upper())
+        if t is None:
+            raise HTTPException(status_code=404, detail="No such truck.")
+        changes = body.model_dump(exclude_unset=True)
+        if "status" in changes and changes["status"] not in models.TRUCK_STATUSES:
+            raise HTTPException(status_code=422, detail=f"Status must be one of {', '.join(models.TRUCK_STATUSES)}.")
+        if "driver_id" in changes:
+            _check_driver(session, changes["driver_id"])
+        for k, v in changes.items():
+            setattr(t, k, v)
+        session.commit()
+        return truck_dict(t)
+
+
+class DispatchIn(BaseModel):
+    option: str = "B"
+    scenario: str = "S0"
+
+
+@app.post("/api/dispatch")
+def create_dispatch(body: DispatchIn, user=Depends(allow("dispatcher"))):
+    """Route every confirmed order now, assign trucks, and mark the orders planned (or unserved)."""
+    require_data()
+    if body.option.upper() not in OPTIONS:
+        raise HTTPException(status_code=404, detail=f"Unknown option {body.option}.")
+    get_scenario(body.scenario)
+    with Session() as session:
+        try:
+            dp = lifecycle.create_dispatch(session, body.option.upper(), body.scenario, user.id)
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        plan_id = dp.id
+    reload_data()
+    return get_dispatch(plan_id, user)
+
+
+@app.get("/api/dispatch/latest")
+def latest_dispatch(user=Depends(allow(*PLANNERS))):
+    with Session() as session:
+        dp = session.query(models.DispatchPlan).order_by(models.DispatchPlan.id.desc()).first()
+    if dp is None:
+        return None
+    return get_dispatch(dp.id, user)
+
+
+@app.get("/api/dispatch/{plan_id}")
+def get_dispatch(plan_id: int, user=Depends(allow(*PLANNERS))):
+    with Session() as session:
+        dp = session.get(models.DispatchPlan, plan_id)
+        if dp is None:
+            raise HTTPException(status_code=404, detail="No such dispatch plan.")
+        trucks = {t.truck_id: t for t in session.query(models.Truck)}
+        runs = session.query(models.DispatchRun).filter(models.DispatchRun.plan_id == plan_id).order_by(models.DispatchRun.id).all()
+        return {"id": dp.id, "option": dp.option, "summary": dp.summary, "created_at": dp.created_at.isoformat(),
+                "runs": [lifecycle.run_dict(r, trucks) for r in runs]}
+
+
+@app.get("/api/runs/mine")
+def my_runs(user=Depends(allow("driver"))):
+    """Open runs on trucks this driver is assigned to."""
+    with Session() as session:
+        mine = {t.truck_id: t for t in session.query(models.Truck).filter(models.Truck.driver_id == user.id)}
+        if not mine:
+            return []
+        runs = (session.query(models.DispatchRun).filter(models.DispatchRun.truck_id.in_(mine))
+                .order_by(models.DispatchRun.id.desc()).limit(50).all())
+        return [lifecycle.run_dict(r, mine) for r in runs]
+
+
+@app.patch("/api/runs/{run_id}")
+def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher", "driver"))):
+    with Session() as session:
+        run = session.get(models.DispatchRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="No such run.")
+        if user.role == "driver":
+            truck = session.get(models.Truck, run.truck_id) if run.truck_id else None
+            if truck is None or truck.driver_id != user.id:
+                raise HTTPException(status_code=404, detail="No such run.")
+        try:
+            lifecycle.change_run_status(session, run, body.status.upper())
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        trucks = {t.truck_id: t for t in session.query(models.Truck)}
+        out = lifecycle.run_dict(run, trucks)
+    reload_data()
     return out
 
 

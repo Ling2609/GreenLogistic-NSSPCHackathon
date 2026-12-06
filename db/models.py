@@ -129,3 +129,50 @@ class AuthToken(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+ORDER_STATUSES = ("PENDING", "CONFIRMED", "PLANNED", "DISPATCHED", "DELIVERED", "CANCELLED", "UNSERVED")
+TRUCK_STATUSES = ("AVAILABLE", "MAINTENANCE", "OFF_DUTY")
+RUN_STATUSES = ("PLANNED", "DISPATCHED", "COMPLETED")
+
+
+class Truck(Base):
+    """A real vehicle: one plate, one vehicle type, an optional regular driver."""
+    __tablename__ = "trucks"
+    truck_id: Mapped[str] = mapped_column(String(40), primary_key=True)  # plate number
+    vehicle_type_id: Mapped[str] = mapped_column(ForeignKey("vehicle_types.vehicle_type_id", ondelete="CASCADE"))
+    base: Mapped[str | None] = mapped_column(String(40))  # farm or hub where it parks
+    driver_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(20), default="AVAILABLE")
+
+
+class DispatchPlan(Base):
+    """A plan that was put into action: the confirmed orders at that moment, routed with one option."""
+    __tablename__ = "dispatch_plans"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    option: Mapped[str] = mapped_column(String(4))
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DispatchRun(Base):
+    """One truck run inside a dispatch plan, with its stops frozen as planned."""
+    __tablename__ = "dispatch_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("dispatch_plans.id", ondelete="CASCADE"), index=True)
+    run_code: Mapped[str] = mapped_column(String(20))
+    leg: Mapped[str] = mapped_column(String(20))
+    origin_id: Mapped[str] = mapped_column(String(40))
+    destination: Mapped[str] = mapped_column(String(120))
+    vehicle_type_id: Mapped[str] = mapped_column(String(40))
+    cold: Mapped[bool] = mapped_column(Boolean, default=False)
+    boxes: Mapped[float] = mapped_column(Float)
+    km: Mapped[float] = mapped_column(Float)
+    hours: Mapped[float] = mapped_column(Float)
+    cost_rm: Mapped[float] = mapped_column(Float)
+    stops: Mapped[list] = mapped_column(JSON, default=list)
+    path: Mapped[list] = mapped_column(JSON, default=list)
+    truck_id: Mapped[str | None] = mapped_column(ForeignKey("trucks.truck_id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(20), default="PLANNED")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

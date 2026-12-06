@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom'
-import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon } from 'lucide-react'
+import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList } from 'lucide-react'
 
 import LiveMapDashboard from './LiveMapDashboard'
 import OrdersPage from './OrdersPage'
 import SettingsPage from './SettingsPage'
 import FleetPage from './FleetPage'
 import AccountsPage from './AccountsPage'
+import BoardPage from './BoardPage'
 import DriverPage from './DriverPage'
 import LoginPage from './LoginPage'
 import { apiFetch, getToken, setToken } from './api'
@@ -15,12 +16,13 @@ import { Spinner } from './ui'
 
 // Each page and who sees it
 const pages = [
-  { to: '/', label: 'Dispatch plan', icon: Map, element: <LiveMapDashboard />, show: can.plan },
+  { to: '/', label: 'Dispatch plan', short: 'Plan', icon: Map, element: <LiveMapDashboard />, show: can.plan },
+  { to: '/board', label: "Today's dispatch", short: 'Today', icon: ClipboardList, element: <BoardPage />, show: can.plan },
   { to: '/orders', label: 'Orders', icon: PackageSearch, element: <OrdersPage />, show: u => u.role !== 'driver' },
   { to: '/fleet', label: 'Fleet', icon: Truck, element: <FleetPage />, show: can.plan },
   { to: '/settings', label: 'What-if', icon: SlidersHorizontal, element: <SettingsPage />, show: can.plan },
   { to: '/runs', label: 'My runs', icon: RouteIcon, element: <DriverPage />, show: u => u.role === 'driver' },
-  { to: '/accounts', label: 'Accounts', icon: Users, element: <AccountsPage />, show: can.manage },
+  { to: '/accounts', label: 'Accounts', short: 'People', icon: Users, element: <AccountsPage />, show: can.manage },
 ]
 const pagesFor = (user) => pages.filter(p => p.show(user))
 
@@ -55,10 +57,11 @@ function Sidebar() {
         </button>
       )}
       <nav className="nav" aria-label="Main">
-        {pagesFor(user).map(({ to, label, icon: Icon }) => (
+        {pagesFor(user).map(({ to, label, short, icon: Icon }) => (
           <NavLink key={to} to={to} end className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={collapsed ? label : undefined}>
             <Icon size={19} aria-hidden="true" />
             <span className="nav-text">{label}</span>
+            <span className="nav-short" aria-hidden="true">{short || label}</span>
           </NavLink>
         ))}
       </nav>

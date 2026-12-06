@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Plus, PackageSearch } from 'lucide-react'
 import { apiFetch, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner } from './ui'
+import { orderStatus } from './theme'
 import ImportCard from './ImportCard'
 import { can, useAuth } from './auth'
 
@@ -35,6 +36,22 @@ function OrdersPage() {
     const p = products.find(x => x.sku_id === e.target.value)
     setForm({ ...form, sku_id: e.target.value, cold: p ? Boolean(Number(p.cold_required)) || form.cold : form.cold })
   }
+
+  const [rowBusy, setRowBusy] = useState(null)
+  const act = async (path, body, key) => {
+    setRowBusy(key)
+    setStatus(null)
+    try {
+      const res = await apiFetch(path, { method: body ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+      if (res.message) setStatus({ ok: true, text: res.message })
+      orders.reload()
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
+    } finally {
+      setRowBusy(null)
+    }
+  }
+  const pendingCount = orders.data?.filter(o => o.status === 'PENDING').length || 0
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -124,16 +141,24 @@ function OrdersPage() {
         </form>
       </Card>}
 
+      {can.manage(user) && pendingCount > 0 && (
+        <div className="notice is-warn" style={{ marginBottom: 16, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <span>{pendingCount} orders are waiting to be confirmed. Only confirmed orders go on today's truck plan.</span>
+          <button type="button" className="btn" disabled={rowBusy === 'all'} aria-busy={rowBusy === 'all'} onClick={() => act('/api/orders/confirm-pending', null, 'all')}>
+            {rowBusy === 'all' && <Spinner />} Confirm all
+          </button>
+        </div>
+      )}
       <Card flush title="Order lines" aside={orders.data ? `${orders.data.length} lines` : null}>
         {orders.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={orders.error} onRetry={orders.reload} /></div> : (
           <div className="table-wrap" style={{ maxHeight: 560 }}>
             <table className="table">
               <thead>
-                <tr><th>Customer</th><th>Region</th><th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th><th>Added</th></tr>
+                <tr><th>Customer</th><th>Region</th><th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th><th>Added</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
                 {orders.loading && [0, 1, 2, 3].map(i => (
-                  <tr key={i}><td colSpan={7}><div className="skeleton" style={{ height: 18 }} /></td></tr>
+                  <tr key={i}><td colSpan={9}><div className="skeleton" style={{ height: 18 }} /></td></tr>
                 ))}
                 {orders.data?.map(o => (
                   <tr key={o.id}>
@@ -144,6 +169,15 @@ function OrdersPage() {
                     <td>{o.cold_storage_requested ? <span className="pill is-cold">Requested</span> : <span className="muted">No</span>}</td>
                     <td className="num">{o.max_lead_time_h} h</td>
                     <td>{o.source === 'manual' ? <span className="pill is-ok">In the app</span> : <span className="muted">Workbook</span>}</td>
+                    <td><span className={`pill ${orderStatus[o.status]?.[1] || 'is-amb'}`}>{orderStatus[o.status]?.[0] || o.status}</span></td>
+                    <td className="row-actions">
+                      {can.manage(user) && ['PENDING', 'UNSERVED'].includes(o.status) && (
+                        <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => act(`/api/orders/${o.id}`, { status: 'CONFIRMED' }, o.id)}>Confirm</button>
+                      )}
+                      {((can.manage(user) && ['PENDING', 'CONFIRMED', 'UNSERVED', 'PLANNED'].includes(o.status)) || (buyer && o.status === 'PENDING')) && (
+                        <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => act(`/api/orders/${o.id}`, { status: 'CANCELLED' }, o.id)}>Cancel</button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
