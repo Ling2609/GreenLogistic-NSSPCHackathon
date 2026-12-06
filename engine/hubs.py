@@ -20,6 +20,7 @@ import pandas as pd
 from .allocate import Allocation
 from .data import Dataset
 from .geo import road_km
+from .routing import Fleet, ortools_tours, solver_name, tour_cost
 from .scenarios import Scenario
 
 # A customer is only served from a hub within this road distance.
@@ -129,10 +130,11 @@ def assign_to_hubs(data: Dataset, sc: Scenario, allocations: list[Allocation], h
     return via, direct
 
 
-def _pickup_tours(data: Dataset, cold: bool, allocs: list[Allocation], hub: Hub):
+def _pickup_tours(data: Dataset, cold: bool, allocs: list[Allocation], hub: Hub, sc: Scenario | None = None):
     """Group farm pickups into truckloads bound for one hub. A farm with more than a truckload fills whole
     trucks first; the rest are combined, starting at the farm farthest from the hub and adding the nearest
-    farm that still fits. Returns [(vehicle_type, [pickup])], pickup = {farm_id, lat, lon, boxes, items}."""
+    farm that still fits. With OR-Tools installed the grouping is also solved as a routing problem from the hub
+    and the cheaper plan is kept. Returns [(vehicle_type, [pickup])], pickup = {farm_id, lat, lon, boxes, items}."""
     vtype = "REEFER_TRK" if cold else "LORRY_AMB"
     cap = int(data.vehicle(vtype)["capacity_boxes"])
     per_farm = defaultdict(list)
@@ -152,6 +154,30 @@ def _pickup_tours(data: Dataset, cold: bool, allocs: list[Allocation], hub: Hub)
                     queue.pop(0)
             pending.append({"farm_id": farm_id, "lat": items[0].farm_lat, "lon": items[0].farm_lon,
                             "boxes": sum(t for _, t in chunk), "items": chunk})
+    groups = _farthest_first(pending, hub, cap)
+    if sc is not None and solver_name() == "ortools" and len(pending) > 1:
+        # A pickup loop through the hub costs the same as the same loop started at the hub, and a one-way pickup
+        # ending at the hub is a one-way run from the hub driven backwards, so solve it from the hub.
+        fleet = Fleet(data.vehicle(vtype), fuel_price_rm=sc.fuel_price_rm, time_mult=sc.time_mult,
+                      round_trip=sc.round_trip)
+        origin = (hub.lat, hub.lon)
+
+        def as_runs(gs):
+            return [g if sc.round_trip else g[::-1] for g in gs]
+
+        solved = ortools_tours(origin, pending, fleet, hint=as_runs(groups))
+        if solved is not None and tour_cost(origin, solved, fleet) < tour_cost(origin, as_runs(groups), fleet) - 1e-6:
+            groups = as_runs(solved)
+    for tour in groups:
+        load = sum(p["boxes"] for p in tour)
+        small = vtype == "LORRY_AMB" and load <= int(data.vehicle("VAN_AMB")["capacity_boxes"])
+        tours.append(("VAN_AMB" if small else vtype, tour))
+    return tours
+
+
+def _farthest_first(pending: list, hub: Hub, cap: int) -> list[list]:
+    """Start at the farm farthest from the hub and keep adding the nearest farm that still fits."""
+    pending, groups = list(pending), []
     while pending:
         start = max(pending, key=lambda p: road_km(p["lat"], p["lon"], hub.lat, hub.lon))
         pending.remove(start)
@@ -165,9 +191,8 @@ def _pickup_tours(data: Dataset, cold: bool, allocs: list[Allocation], hub: Hub)
             pending.remove(nxt)
             tour.append(nxt)
             load += nxt["boxes"]
-        small = vtype == "LORRY_AMB" and load <= int(data.vehicle("VAN_AMB")["capacity_boxes"])
-        tours.append(("VAN_AMB" if small else vtype, tour))
-    return tours
+        groups.append(tour)
+    return groups
 
 
 def plan_hubs(data: Dataset, sc: Scenario, allocations: list[Allocation], hubs: list[Hub], option: str = "C"):
@@ -200,7 +225,7 @@ def _plan_hubs_once(data, sc, allocations, hubs, option, keep_direct):
             groups[(hub_id, a.cold)].append(a)
     for (hub_id, cold), allocs in sorted(groups.items()):
         h = by_id[hub_id]
-        for vtype, pickups in _pickup_tours(data, cold, allocs, h):
+        for vtype, pickups in _pickup_tours(data, cold, allocs, h, sc):
             first = pickups[0]
             stops = [{"customer_id": p["farm_id"], "lat": p["lat"], "lon": p["lon"], "lines": []} for p in pickups[1:]]
             lines, carried = [], []
