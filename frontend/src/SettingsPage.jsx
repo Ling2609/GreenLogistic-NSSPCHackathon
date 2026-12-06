@@ -3,6 +3,8 @@ import { SlidersHorizontal, RotateCcw } from 'lucide-react'
 import { useApi } from './api'
 import { Page, Card, ErrorBox, Stat, Spinner } from './ui'
 import { optionColors, optionNames, rm, num } from './theme'
+import { GroupedBarChart } from './charts'
+import TrendsCard from './TrendsCard'
 
 const sliders = [
   { key: 'demand_mult', label: 'Demand', min: 0.5, max: 2, step: 0.05, fmt: v => `${Math.round(v * 100)}%` },
@@ -89,6 +91,20 @@ function SettingsPage() {
             </section>
           ))}
         </div>
+      )}
+
+      <TrendsCard scenarioId={scenarioId} />
+
+      {all.data && (
+        <Card>
+          <GroupedBarChart title="Cost per box in each preset scenario (RM)"
+            series={Object.keys(all.data.results[0].options).map(o => ({ id: o, label: optionNames[o], color: optionColors[o] }))}
+            groups={all.data.results.map(r => ({
+              id: r.scenario.id, label: r.scenario.id, title: `${r.scenario.id}: ${r.scenario.name}`,
+              values: Object.fromEntries(Object.entries(r.options).map(([o, s]) => [o, s.cost_per_box_rm])),
+            }))}
+            yFmt={v => num(v, 1)} tipFmt={v => `RM ${num(v, 2)} a box`} selected={scenarioId} onSelect={pickScenario} />
+        </Card>
       )}
 
       <Card flush title="Every preset scenario" aside="Select a row to start from it">

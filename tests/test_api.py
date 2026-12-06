@@ -52,3 +52,12 @@ def test_option_c_and_hub_choice(client):
     assert client.get("/api/compare", params={"deliveries_per_week": 0}).status_code == 422
     cat = client.get("/api/catalog").json()
     assert any(h["kind"] == "collection" for h in cat["hubs"])
+
+
+def test_sweep_shows_hubs_paying_off_with_frequent_deliveries(client):
+    r = client.get("/api/sweep", params={"param": "deliveries_per_week"}).json()
+    assert [p["value"] for p in r["points"]] == [1, 2, 3, 4, 5, 6, 7]
+    first, last = r["points"][0], r["points"][-1]
+    assert first["options"]["C"]["cost_rm"] == first["options"]["B"]["cost_rm"]
+    assert last["options"]["C"]["cost_rm"] < last["options"]["B"]["cost_rm"]
+    assert client.get("/api/sweep", params={"param": "nope"}).status_code == 404
