@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom'
 import { LayoutDashboard, PackageSearch, Truck, Settings, Menu } from 'lucide-react'
 
-// --- PLACEHOLDER PAGES ---
 import LiveMapDashboard from './LiveMapDashboard' 
 import OrdersPage from './OrdersPage'
 import SettingsPage from './SettingsPage'
@@ -59,25 +58,25 @@ function Sidebar() {
       <nav style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
         <Link to="/" style={getLinkStyle('/')}>
           <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><LayoutDashboard size={20} /></div>
-          {isExpanded && <span>Live Dispatch</span>}
+          {isExpanded && <span>Dispatch plan</span>}
         </Link>
         <Link to="/orders" style={getLinkStyle('/orders')}>
           <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><PackageSearch size={20} /></div>
-          {isExpanded && <span>Order Management</span>}
+          {isExpanded && <span>Orders</span>}
         </Link>
         <Link to="/fleet" style={getLinkStyle('/fleet')}>
           <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><Truck size={20} /></div>
-          {isExpanded && <span>Fleet Network</span>}
+          {isExpanded && <span>Fleet</span>}
         </Link>
         <Link to="/settings" style={getLinkStyle('/settings')}>
           <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><Settings size={20} /></div>
-          {isExpanded && <span>AI Simulations</span>}
+          {isExpanded && <span>What-if simulations</span>}
         </Link>
       </nav>
 
       {/* Footer Version */}
       <div style={{ color: '#666', fontSize: '11px', textAlign: 'center', whiteSpace: 'nowrap' }}>
-        {isExpanded ? 'FYP Build v1.0' : 'v1.0'}
+        {isExpanded ? 'Version 2.0' : 'v2.0'}
       </div>
     </div>
   )

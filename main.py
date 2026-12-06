@@ -1,209 +1,160 @@
+"""GreenLogistics API: plans farm-to-customer deliveries and compares distribution options."""
+
+import os
+from dataclasses import asdict
+from typing import Optional
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import pandas as pd
-import os
-import math
+from pydantic import BaseModel, Field
 
-app = FastAPI(title="GreenLogistics AI API")
+from engine import OPTIONS, SCENARIOS, compare, load_dataset, plan, scenario_by_id
+from engine.data import DataError
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-class SimulationSettings(BaseModel):
-    new_capacity: int
-    
-class NewOrder(BaseModel):
-    customer_id: str
-    state: str
-    total_boxes: int
-    lat: float
-    lon: float
-
-# --- THE CVRP AI ENGINE (UPGRADED) ---
-REAL_DATABASE = []
-AI_ROUTES = []
-farm_lat, farm_lon, farm_name = 0, 0, ""
-TRUCK_CAPACITY = 800 # Now a dynamic global variable!
-
-def calculate_milk_runs(database):
-    """Calculates Capacitated Vehicle Routing Problem (CVRP)"""
-    routes = []
-    states = set([row['state'] for row in database])
-    
-    for state in states:
-        unvisited = [row for row in database if row['state'] == state]
-        truck_number = 1
-        
-        while unvisited:
-            # Spawn a new truck at the farm
-            curr_lat, curr_lon = farm_lat, farm_lon
-            route_coords = [[farm_lat, farm_lon]]
-            current_load = 0
-            route_stops = 0
-            
-            while unvisited:
-                best_dist = float('inf')
-                best_idx = -1
-                
-                # Look for the closest customer that STILL FITS in the truck
-                for i, c in enumerate(unvisited):
-                    if current_load + c['total_boxes'] <= TRUCK_CAPACITY:
-                        d = math.hypot(curr_lat - c['lat'], curr_lon - c['lon'])
-                        if d < best_dist:
-                            best_dist = d
-                            best_idx = i
-                
-                # If no one else fits, send the truck back to the farm!
-                if best_idx == -1:
-                    # Edge case: What if a single customer ordered 1000 boxes? (More than max capacity)
-                    # We assign them a dedicated oversized truck.
-                    if current_load == 0:
-                        best_idx = 0
-                    else:
-                        break
-                
-                # Drive truck to the customer and load the boxes
-                next_stop = unvisited.pop(best_idx)
-                route_coords.append([next_stop['lat'], next_stop['lon']])
-                curr_lat, curr_lon = next_stop['lat'], next_stop['lon']
-                current_load += next_stop['total_boxes']
-                route_stops += 1
-                
-            # Drive empty truck back to the farm
-            route_coords.append([farm_lat, farm_lon])
-            
-            routes.append({
-                "region": f"{state} (Truck {truck_number})",
-                "path": route_coords,
-                "total_load": int(current_load),
-                "stops": route_stops
-            })
-            truck_number += 1
-            
-    return routes
-
-# --- INITIAL BOOT SEQUENCE ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
     "GREENLOGISTICS_DATASET",
     os.path.join(BASE_DIR, "Dataset_Preliminary_Presentation_v10 (1).xlsx"),
 )
 SAMPLE_DIR = os.path.join(BASE_DIR, "data", "sample")
+ALLOWED_ORIGINS = os.getenv(
+    "GREENLOGISTICS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+).split(",")
 
-DATA_READY = False
-DATA_SOURCE = None  # "workbook" or "sample"
+app = FastAPI(title="GreenLogistics API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in ALLOWED_ORIGINS if o.strip()],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+DATA = None
 DATA_ERROR = None
-
-
-def load_tables():
-    """Read Demand, Customers and Farms from the workbook, or from the sample CSVs."""
-    if os.path.exists(WORKBOOK_PATH):
-        return (
-            pd.read_excel(WORKBOOK_PATH, sheet_name="Demand"),
-            pd.read_excel(WORKBOOK_PATH, sheet_name="Customers"),
-            pd.read_excel(WORKBOOK_PATH, sheet_name="Farms"),
-            "workbook",
-        )
-    return (
-        pd.read_csv(os.path.join(SAMPLE_DIR, "demand.csv")),
-        pd.read_csv(os.path.join(SAMPLE_DIR, "customers.csv")),
-        pd.read_csv(os.path.join(SAMPLE_DIR, "farms.csv")),
-        "sample",
-    )
-
-
-print("Booting up Advanced CVRP Routing Engine...")
 try:
-    df_demand, df_customers, df_farms, DATA_SOURCE = load_tables()
-
-    df_demand['customer_id'] = df_demand['customer_id'].astype(str).str.strip().str.upper()
-    df_customers['customer_id'] = df_customers['customer_id'].astype(str).str.strip().str.upper()
-
-    df_live_orders = pd.merge(df_demand, df_customers, on='customer_id', how='inner')
-    df_grouped = df_live_orders.groupby(['customer_id', 'lat', 'lon', 'state']).agg(
-        total_boxes=('weekly_demand_mean_boxes', 'sum'),
-        items_ordered=('sku_id', lambda x: ', '.join(x.unique()))
-    ).reset_index()
-    REAL_DATABASE = df_grouped.to_dict(orient="records")
-
-    farm_lat = float(df_farms.iloc[0]['lat'])
-    farm_lon = float(df_farms.iloc[0]['lon'])
-    farm_name = str(df_farms.iloc[0]['farm_id'])
-
-    AI_ROUTES = calculate_milk_runs(REAL_DATABASE)
-    DATA_READY = True
-    print(f"✅ System Online using {DATA_SOURCE} data. Capacitated limits applied.")
-
-except Exception as e:
+    DATA = load_dataset(WORKBOOK_PATH if os.path.exists(WORKBOOK_PATH) else None, SAMPLE_DIR)
+    print(f"GreenLogistics API ready, using {DATA.source} data.")
+except (DataError, OSError, ValueError, KeyError) as e:
     DATA_ERROR = f"{type(e).__name__}: {e}"
-    print(f"❌ ERROR: {DATA_ERROR}")
+    print(f"GreenLogistics API could not load data: {DATA_ERROR}")
 
 
 def require_data():
-    if not DATA_READY:
+    if DATA is None:
         raise HTTPException(
             status_code=503,
-            detail=f"Dispatch data could not be loaded ({DATA_ERROR}). Check the dataset path and restart the API.",
+            detail=f"Planning data could not be loaded ({DATA_ERROR}). Check the dataset path and restart the API.",
         )
+    return DATA
+
+
+def get_scenario(scenario: str, **overrides):
+    try:
+        base = scenario_by_id(scenario)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Unknown scenario {scenario}.") from None
+    for key in ("demand_mult", "time_mult", "yield_shock", "fuel_price_rm"):
+        value = overrides.get(key)
+        if value is not None and value <= 0:
+            raise HTTPException(status_code=422, detail=f"{key} must be greater than 0.")
+    return base.with_overrides(**overrides)
 
 
 @app.get("/api/status")
 def get_status():
-    return {"ready": DATA_READY, "source": DATA_SOURCE, "error": DATA_ERROR, "orders": len(REAL_DATABASE)}
-
-@app.get("/api/orders/pending")
-def get_pending_orders():
-    require_data()
-    return REAL_DATABASE
-
-@app.get("/api/routes/optimized")
-def get_optimized_routes():
-    require_data()
+    lines = len(DATA.demand_lines()) if DATA is not None else 0
     return {
-        "farm": {"name": farm_name, "lat": farm_lat, "lon": farm_lon},
-        "milk_runs": AI_ROUTES
+        "ready": DATA is not None,
+        "source": DATA.source if DATA is not None else None,
+        "error": DATA_ERROR,
+        "order_lines": lines,
     }
+
+
+@app.get("/api/scenarios")
+def get_scenarios():
+    return {"scenarios": [asdict(s) for s in SCENARIOS], "options": OPTIONS}
+
+
+@app.get("/api/catalog")
+def get_catalog():
+    data = require_data()
+    region = data.region_col
+    return {
+        "products": data.products.to_dict(orient="records"),
+        "customers": data.customers[["customer_id", "lat", "lon", region]]
+        .rename(columns={region: "state"}).to_dict(orient="records"),
+        "regions": sorted(str(r) for r in data.customers[region].dropna().unique()),
+        "farms": data.farms.to_dict(orient="records"),
+        "vehicles": data.vehicles.to_dict(orient="records"),
+    }
+
+
+@app.get("/api/plan")
+def get_plan(
+    option: str = "B",
+    scenario: str = "S0",
+    demand_mult: Optional[float] = None,
+    time_mult: Optional[float] = None,
+    fuel_price_rm: Optional[float] = None,
+    yield_shock: Optional[float] = None,
+):
+    data = require_data()
+    sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult,
+                      fuel_price_rm=fuel_price_rm, yield_shock=yield_shock)
+    try:
+        return plan(data, option, sc)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Unknown option {option}. Use one of {', '.join(OPTIONS)}.") from None
+
+
+@app.get("/api/compare")
+def get_compare(
+    scenario: str = "S0",
+    demand_mult: Optional[float] = None,
+    time_mult: Optional[float] = None,
+    fuel_price_rm: Optional[float] = None,
+    yield_shock: Optional[float] = None,
+):
+    data = require_data()
+    sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult,
+                      fuel_price_rm=fuel_price_rm, yield_shock=yield_shock)
+    return compare(data, sc)
+
+
+@app.get("/api/compare/all")
+def get_compare_all():
+    data = require_data()
+    return {"results": [compare(data, s) for s in SCENARIOS]}
+
+
+@app.get("/api/orders")
+def get_orders():
+    data = require_data()
+    lines = data.demand_lines()
+    region = data.region_col
+    cols = ["customer_id", "sku_id", "weekly_demand_mean_boxes", "cold_storage_requested", "max_lead_time_h", region]
+    out = lines[cols].rename(columns={region: "state", "weekly_demand_mean_boxes": "boxes"})
+    return out.to_dict(orient="records")
+
+
+class NewOrder(BaseModel):
+    customer_id: str = Field(min_length=1, max_length=40)
+    sku_id: str = Field(min_length=1, max_length=40)
+    boxes: int = Field(gt=0, le=100000)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    state: str = Field(default="", max_length=60)
+    cold: bool = False
+    max_lead_time_h: float = Field(default=48, gt=0, le=720)
+
 
 @app.post("/api/orders/new")
 def create_new_order(order: NewOrder):
-    global REAL_DATABASE, AI_ROUTES
-    require_data()
-    
-    new_entry = {
-        "customer_id": order.customer_id,
-        "state": order.state,
-        "lat": order.lat,
-        "lon": order.lon,
-        "total_boxes": order.total_boxes,
-        "items_ordered": "MANUAL_ENTRY_AD_HOC"
-    }
-    REAL_DATABASE.append(new_entry)
-    
-    # AI instantly recalculates CVRP limits with the new data!
-    AI_ROUTES = calculate_milk_runs(REAL_DATABASE)
-    
-    return {"message": "Order added and routes recalculated!", "total_orders": len(REAL_DATABASE)}
-
-@app.post("/api/settings/capacity")
-def update_truck_capacity(settings: SimulationSettings):
-    global TRUCK_CAPACITY, AI_ROUTES, REAL_DATABASE
-    require_data()
-    if settings.new_capacity <= 0:
-        raise HTTPException(status_code=422, detail="Capacity must be at least 1 box.")
-    
-    # Update the global rule
-    TRUCK_CAPACITY = settings.new_capacity
-    
-    # Instantly force the AI to recalculate every route in Malaysia based on the new rule!
-    AI_ROUTES = calculate_milk_runs(REAL_DATABASE)
-    
-    return {
-        "message": f"Capacity updated to {TRUCK_CAPACITY} boxes. Routes recalculated.", 
-        "total_trucks": len(AI_ROUTES)
-    }
+    data = require_data()
+    try:
+        data.add_order(**order.model_dump())
+    except DataError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    return {"message": "Order added. Plans now include it.", "order_lines": len(data.demand_lines())}

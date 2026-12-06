@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+
 // One place for the API address. Set VITE_API_URL in frontend/.env to point somewhere else.
 export const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 
@@ -32,4 +34,23 @@ export async function apiFetch(path, options = {}) {
     throw new Error(message)
   }
   return body
+}
+
+// Load one API path and keep loading/error state. Call reload() to fetch again.
+export function useApi(path) {
+  const [state, setState] = useState({ path: null, data: null, error: '' })
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    if (!path) return undefined
+    let cancelled = false
+    apiFetch(path)
+      .then(data => { if (!cancelled) setState({ path, data, error: '' }) })
+      .catch(err => { if (!cancelled) setState({ path, data: null, error: err.message }) })
+    return () => { cancelled = true }
+  }, [path, reloadKey])
+
+  const current = state.path === path
+  const reload = () => { setState({ path: null, data: null, error: '' }); setReloadKey(k => k + 1) }
+  return { data: current ? state.data : null, error: current ? state.error : '', loading: !current, reload }
 }
