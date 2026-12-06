@@ -1,101 +1,84 @@
 import { useState } from 'react'
-import { BrowserRouter as Router, Routes, Route, Link, useLocation } from 'react-router-dom'
-import { LayoutDashboard, PackageSearch, Truck, Settings, Menu } from 'lucide-react'
+import { BrowserRouter as Router, Routes, Route, NavLink, useLocation } from 'react-router-dom'
+import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 
-import LiveMapDashboard from './LiveMapDashboard' 
+import LiveMapDashboard from './LiveMapDashboard'
 import OrdersPage from './OrdersPage'
 import SettingsPage from './SettingsPage'
 import FleetPage from './FleetPage'
 
-// --- NAVIGATION COMPONENT ---
-function Sidebar() {
-  const location = useLocation();
-  // State to track if the sidebar is expanded or collapsed
-  const [isExpanded, setIsExpanded] = useState(true);
+const links = [
+  { to: '/', label: 'Dispatch plan', icon: Map },
+  { to: '/orders', label: 'Orders', icon: PackageSearch },
+  { to: '/fleet', label: 'Fleet', icon: Truck },
+  { to: '/settings', label: 'What-if', icon: SlidersHorizontal },
+]
 
-  // Dynamic styling based on expansion state
-  const getLinkStyle = (path) => ({
-    display: 'flex', 
-    alignItems: 'center', 
-    gap: isExpanded ? '15px' : '0px', 
-    padding: '12px 15px', 
-    justifyContent: isExpanded ? 'flex-start' : 'center',
-    textDecoration: 'none', 
-    borderRadius: '8px', 
-    marginBottom: '8px',
-    backgroundColor: location.pathname === path ? '#3357FF' : 'transparent',
-    color: location.pathname === path ? 'white' : '#aaa',
-    transition: 'all 0.2s ease',
-    whiteSpace: 'nowrap' // Prevents text from dropping to the next line during animation
-  });
-
+function Logo() {
+  // A leaf drawn as a route: two stops joined by a curve
   return (
-    <div style={{ 
-      width: isExpanded ? '250px' : '80px', // The magic toggle!
-      transition: 'width 0.3s ease', // Smooth sliding animation
-      backgroundColor: '#2a2a40', 
-      borderRight: '1px solid #444', 
-      padding: isExpanded ? '20px' : '20px 10px', 
-      display: 'flex', 
-      flexDirection: 'column',
-      overflowX: 'hidden' // Hides text when collapsed
-    }}>
-      
-      {/* Top Header & Toggle Button */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: isExpanded ? 'space-between' : 'center', marginBottom: '30px' }}>
-        {isExpanded && <h2 style={{ color: '#A9D08E', margin: 0, fontSize: '20px' }}>🥬 GreenLogistics</h2>}
-        
-        <button 
-          onClick={() => setIsExpanded(!isExpanded)}
-          style={{ background: 'transparent', border: 'none', color: '#A9D08E', cursor: 'pointer', padding: '5px', display: 'flex', alignItems: 'center' }}
-          title="Toggle Menu"
-        >
-          <Menu size={24} />
-        </button>
-      </div>
-      
-      {/* Navigation Links */}
-      <nav style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
-        <Link to="/" style={getLinkStyle('/')}>
-          <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><LayoutDashboard size={20} /></div>
-          {isExpanded && <span>Dispatch plan</span>}
-        </Link>
-        <Link to="/orders" style={getLinkStyle('/orders')}>
-          <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><PackageSearch size={20} /></div>
-          {isExpanded && <span>Orders</span>}
-        </Link>
-        <Link to="/fleet" style={getLinkStyle('/fleet')}>
-          <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><Truck size={20} /></div>
-          {isExpanded && <span>Fleet</span>}
-        </Link>
-        <Link to="/settings" style={getLinkStyle('/settings')}>
-          <div style={{ minWidth: '20px', display: 'flex', justifyContent: 'center' }}><Settings size={20} /></div>
-          {isExpanded && <span>What-if simulations</span>}
-        </Link>
-      </nav>
-
-      {/* Footer Version */}
-      <div style={{ color: '#666', fontSize: '11px', textAlign: 'center', whiteSpace: 'nowrap' }}>
-        {isExpanded ? 'Version 2.0' : 'v2.0'}
-      </div>
-    </div>
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <path d="M5 23C5 12 12 5 23 5c0 11-7 18-18 18Z" fill="#e1ede4" stroke="#2f6b4f" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M8 20c4-4 7-7 11-11" stroke="#2f6b4f" strokeWidth="2" strokeLinecap="round" strokeDasharray="2.5 3" />
+      <circle cx="8" cy="20" r="2.2" fill="#2f6b4f" />
+      <circle cx="19" cy="9" r="2.2" fill="#2f6b4f" />
+    </svg>
   )
 }
 
-// --- MAIN APP ROUTER ---
+function Sidebar() {
+  const [collapsed, setCollapsed] = useState(false)
+  return (
+    <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''}`}>
+      <div className="brand">
+        <div className="brand-mark"><Logo /><span className="brand-text">GreenLogistics</span></div>
+        {!collapsed && (
+          <button type="button" className="btn btn-icon" onClick={() => setCollapsed(true)} aria-label="Collapse menu" title="Collapse menu">
+            <PanelLeftClose size={18} />
+          </button>
+        )}
+      </div>
+      {collapsed && (
+        <button type="button" className="btn btn-icon" onClick={() => setCollapsed(false)} aria-label="Expand menu" title="Expand menu" style={{ alignSelf: 'center', marginTop: '-18px' }}>
+          <PanelLeftOpen size={18} />
+        </button>
+      )}
+      <nav className="nav" aria-label="Main">
+        {links.map(({ to, label, icon: Icon }) => (
+          <NavLink key={to} to={to} end className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={collapsed ? label : undefined}>
+            <Icon size={19} aria-hidden="true" />
+            <span className="nav-text">{label}</span>
+          </NavLink>
+        ))}
+      </nav>
+      <div className="sidebar-foot">Farm-to-customer planner, v2</div>
+    </aside>
+  )
+}
+
+function Screens() {
+  const location = useLocation()
+  return (
+    <main className="main">
+      {/* Keyed by path so each page fades in when you switch */}
+      <div key={location.pathname} className="page-enter" style={{ height: '100%' }}>
+        <Routes location={location}>
+          <Route path="/" element={<LiveMapDashboard />} />
+          <Route path="/orders" element={<OrdersPage />} />
+          <Route path="/fleet" element={<FleetPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Routes>
+      </div>
+    </main>
+  )
+}
+
 function App() {
   return (
     <Router>
-      <div style={{ display: 'flex', height: '100vh', width: '100vw', backgroundColor: '#1e1e2f', color: 'white', fontFamily: 'sans-serif', overflow: 'hidden' }}>
+      <div className="shell">
         <Sidebar />
-        <div style={{ flex: 1, overflowY: 'auto' }}>
-          <Routes>
-            <Route path="/" element={<LiveMapDashboard />} />
-            <Route path="/orders" element={<OrdersPage />} />
-            <Route path="/fleet" element={<FleetPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-          </Routes>
-        </div>
+        <Screens />
       </div>
     </Router>
   )

@@ -37,20 +37,21 @@ export async function apiFetch(path, options = {}) {
 }
 
 // Load one API path and keep loading/error state. Call reload() to fetch again.
+// previous is the last data that loaded for any path, so a page can keep showing it while new data loads.
 export function useApi(path) {
-  const [state, setState] = useState({ path: null, data: null, error: '' })
+  const [state, setState] = useState({ path: null, data: null, error: '', last: null })
   const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     if (!path) return undefined
     let cancelled = false
     apiFetch(path)
-      .then(data => { if (!cancelled) setState({ path, data, error: '' }) })
-      .catch(err => { if (!cancelled) setState({ path, data: null, error: err.message }) })
+      .then(data => { if (!cancelled) setState({ path, data, error: '', last: data }) })
+      .catch(err => { if (!cancelled) setState(s => ({ path, data: null, error: err.message, last: s.last })) })
     return () => { cancelled = true }
   }, [path, reloadKey])
 
   const current = state.path === path
-  const reload = () => { setState({ path: null, data: null, error: '' }); setReloadKey(k => k + 1) }
-  return { data: current ? state.data : null, error: current ? state.error : '', loading: !current, reload }
+  const reload = () => { setState(s => ({ ...s, path: null, data: null, error: '' })); setReloadKey(k => k + 1) }
+  return { data: current ? state.data : null, previous: state.last, error: current ? state.error : '', loading: !current, reload }
 }
