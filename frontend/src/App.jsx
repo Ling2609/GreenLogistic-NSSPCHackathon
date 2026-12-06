@@ -33,13 +33,13 @@ function Sidebar() {
       <div className="brand">
         <div className="brand-mark"><Logo /><span className="brand-text">GreenLogistics</span></div>
         {!collapsed && (
-          <button type="button" className="btn btn-icon" onClick={() => setCollapsed(true)} aria-label="Collapse menu" title="Collapse menu">
+          <button type="button" className="btn btn-icon collapse-toggle" onClick={() => setCollapsed(true)} aria-label="Collapse menu" title="Collapse menu">
             <PanelLeftClose size={18} />
           </button>
         )}
       </div>
       {collapsed && (
-        <button type="button" className="btn btn-icon" onClick={() => setCollapsed(false)} aria-label="Expand menu" title="Expand menu" style={{ alignSelf: 'center', marginTop: '-18px' }}>
+        <button type="button" className="btn btn-icon collapse-toggle" onClick={() => setCollapsed(false)} aria-label="Expand menu" title="Expand menu" style={{ alignSelf: 'center', marginTop: '-18px' }}>
           <PanelLeftOpen size={18} />
         </button>
       )}
