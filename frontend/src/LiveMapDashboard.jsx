@@ -5,6 +5,8 @@ import { useApi } from './api'
 import { Kpi } from './ui'
 import { colors, optionColors, rm, num, buttonStyle, inputStyle, th, td } from './theme'
 
+const legLabel = { direct: 'Delivery', linehaul: 'To hub', lastmile: 'From hub' }
+
 const runPalette = ['#FF5733', '#33FF57', '#3357FF', '#F333FF', '#FFB533', '#33E0FF', '#FF33A8', '#B5FF33']
 
 function LiveMapDashboard() {
@@ -23,7 +25,7 @@ function LiveMapDashboard() {
   const saving = cmp && option !== 'A' ? cmp.savings_vs_A[option] : null
 
   const customers = new Map()
-  data?.runs.forEach(r => r.stops.forEach(s => {
+  data?.runs.filter(r => r.leg !== 'linehaul').forEach(r => r.stops.forEach(s => {
     const c = customers.get(s.customer_id) || { ...s, boxes: 0, runs: [] }
     c.boxes += s.boxes
     c.on_time = c.on_time && s.on_time
@@ -60,12 +62,17 @@ function LiveMapDashboard() {
 
         {summary && (
           <>
-            <Kpi label="Total cost" value={rm(summary.cost_rm)} hint={`${rm(summary.cost_per_box_rm)} per box`} accent={colors.red} />
+            <Kpi label="Cost per week" value={rm(summary.cost_rm)}
+              hint={`${rm(summary.cost_per_box_rm)} per box${summary.hub_cost_rm ? `, incl. ${rm(summary.hub_cost_rm)} for hubs` : ''}`} accent={colors.red} />
+            {option === 'C' && (
+              <Kpi label="Hubs open" value={summary.hubs_open}
+                hint={data.hubs.length ? data.hubs.map(h => h.hub_name).join(', ') : 'No hub saves money in this scenario, so C is the same as B.'} accent={colors.amber} />
+            )}
             {saving && (
               <Kpi label="Saving vs Option A" value={rm(saving.cost_rm)}
                 hint={`${num(saving.co2_kg)} kg CO2 and ${num(saving.trucks)} trucks less`} accent={colors.green} />
             )}
-            <Kpi label="Trucks" value={num(summary.trucks)}
+            <Kpi label="Truck trips per week" value={num(summary.trucks)}
               hint={Object.entries(summary.trucks_by_type).map(([k, v]) => `${v} ${k}`).join(', ')} accent={colors.blue} />
             <Kpi label="Distance and CO2" value={`${num(summary.km)} km`} hint={`${num(summary.co2_kg)} kg CO2, ${num(summary.fuel_l)} L diesel`} accent="#F333FF" />
             <Kpi label="Boxes delivered" value={num(summary.boxes)}
@@ -101,10 +108,10 @@ function LiveMapDashboard() {
               const dim = selectedRun && selectedRun !== r.run_id
               return (
                 <Polyline key={r.run_id} positions={r.path} eventHandlers={{ click: () => setSelectedRun(r.run_id) }}
-                  pathOptions={{ color: runPalette[i % runPalette.length], weight: selectedRun === r.run_id ? 6 : 3, opacity: dim ? 0.15 : 0.8, dashArray: r.cold ? null : '8, 8' }}>
+                  pathOptions={{ color: runPalette[i % runPalette.length], weight: (selectedRun === r.run_id ? 3 : 0) + (r.leg === 'linehaul' ? 5 : 3), opacity: dim ? 0.15 : 0.8, dashArray: r.cold ? null : '8, 8' }}>
                   <Tooltip sticky>
                     <strong>{r.run_id}</strong> ({r.vehicle_type})<br />
-                    {r.farm_id} to {r.region}: {r.stops.length} stops, {r.boxes} boxes<br />
+                    {legLabel[r.leg]}: {r.farm_id} to {r.region}, {r.stops.length} stops, {r.boxes} boxes<br />
                     {num(r.km)} km, {rm(r.cost_rm)}
                   </Tooltip>
                 </Polyline>
@@ -122,11 +129,23 @@ function LiveMapDashboard() {
                 <Tooltip>Farm {f.farm_id}: {f.farm_name}</Tooltip>
               </CircleMarker>
             ))}
+            {data?.hub_candidates.map(h => {
+              const used = data.hubs.find(u => u.hub_id === h.hub_id)
+              return (
+                <CircleMarker key={h.hub_id} center={[h.lat, h.lon]} radius={used ? 11 : 7}
+                  pathOptions={{ color: used ? '#111' : '#FFB533', weight: 2, dashArray: used ? null : '3 3', fillColor: '#FFB533', fillOpacity: used ? 1 : 0.15 }}>
+                  <Tooltip>
+                    {h.hub_name} ({h.kind})<br />
+                    {used ? `Open: ${num(used.boxes_per_week)} boxes a week, ${used.utilisation_pct}% full, ${rm(used.cost_rm)} a week` : 'Candidate, not opened'}
+                  </Tooltip>
+                </CircleMarker>
+              )
+            })}
           </MapContainer>
         </div>
 
         <div style={{ color: colors.muted, fontSize: '12px' }}>
-          Green dots are farms, blue dots are customers (red if late). Solid lines are refrigerated trucks, dashed lines are ambient. Click a route or a row to highlight it.
+          Green dots are farms, blue dots are customers (red if late), orange dots are hubs (faded if not opened). Solid lines are refrigerated trucks, dashed lines are ambient, thick lines go to a hub. The map and table show one delivery day{summary && summary.deliveries_per_week > 1 ? ` of ${summary.deliveries_per_week} a week` : ''}. Click a route or a row to highlight it.
         </div>
 
         {data && (
@@ -134,7 +153,7 @@ function LiveMapDashboard() {
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
               <thead>
                 <tr>
-                  {['Run', 'From', 'Region', 'Vehicle', 'Stops', 'Boxes', 'km', 'Hours', 'Cost', 'On time'].map(h => <th key={h} style={th}>{h}</th>)}
+                  {['Run', 'Leg', 'From', 'To', 'Vehicle', 'Stops', 'Boxes', 'km', 'Hours', 'Cost', 'On time'].map(h => <th key={h} style={th}>{h}</th>)}
                 </tr>
               </thead>
               <tbody>
@@ -142,6 +161,7 @@ function LiveMapDashboard() {
                   <tr key={r.run_id} onClick={() => setSelectedRun(selectedRun === r.run_id ? null : r.run_id)}
                     style={{ cursor: 'pointer', backgroundColor: selectedRun === r.run_id ? '#3a3a5a' : 'transparent' }}>
                     <td style={td}>{r.run_id}</td>
+                    <td style={td}>{legLabel[r.leg]}</td>
                     <td style={td}>{r.farm_id}</td>
                     <td style={td}>{r.region}</td>
                     <td style={td}>{r.vehicle_type}</td>

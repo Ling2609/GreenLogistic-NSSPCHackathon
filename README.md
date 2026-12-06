@@ -4,8 +4,11 @@ Plans farm-to-customer vegetable deliveries in Malaysia and compares distributio
 
 - **Option A, direct shipping:** each farm sends its own trucks to each customer.
 - **Option B, regional milk runs:** one truck per farm, region and cold chain visits several customers in a loop.
+- **Option C, hubs:** farms near a *collection centre* pool their produce there, and shared trucks run the regional loops from it. *Distribution hubs* near customers take full trucks from the farms and send local vans out. The planner picks which candidate hubs to open (greedy facility location: keep opening the hub that saves the most money, counting its weekly fixed cost and handling per box) and never opens one that doesn't pay. Any order line that would arrive late through a hub goes direct instead.
 
-The planner allocates every order line to the nearest farm that grows the product and has supply left, puts cold products on refrigerated trucks, picks the vehicle size, and costs each trip from the Vehicles sheet (fixed cost, diesel, maintenance). Preset scenarios cover a normal week, a +30% demand peak, supply shocks at each growing area and heavy traffic. Every number can also be adjusted on the What-if page.
+The planner allocates every order line to the nearest farm that grows the product and has supply left, puts cold products on refrigerated trucks, picks the vehicle size, and costs each trip from the Vehicles sheet (fixed cost, diesel, maintenance). Preset scenarios cover a normal week, a +30% demand peak, supply shocks at each growing area, heavy traffic and fresh deliveries six days a week. All costs are per week: with several deliveries a week, one delivery day is planned and multiplied.
+
+On the sample data, hubs don't pay with one big delivery a week, but with six deliveries a week the Cameron Highlands collection centre saves about RM 7,400 a week over Option B, because the two Cameron farms stop sending half-empty trucks separately. Every number can also be adjusted on the What-if page.
 
 ## Run it
 
@@ -36,7 +39,7 @@ cd frontend && npm run lint && npm run build
 
 | Path | What it is |
 | --- | --- |
-| `engine/` | Planning engine: data loading, farm allocation, Options A and B, trip costs, scenarios |
+| `engine/` | Planning engine: data loading, farm allocation, Options A, B and C, hub selection, trip costs, scenarios |
 | `main.py` | FastAPI app over the engine |
 | `frontend/` | React dashboard: dispatch map, orders, fleet, what-if simulations |
 | `data/sample/` | Made-up dataset with the same sheets as the competition workbook |
@@ -49,7 +52,7 @@ cd frontend && npm run lint && npm run build
 | `GET /api/status` | Whether data loaded, and from where |
 | `GET /api/scenarios` | Preset scenarios and options |
 | `GET /api/catalog` | Products, customers, regions, farms, vehicle types |
-| `GET /api/plan?option=B&scenario=S0` | Full plan with routes, stops, KPIs and unserved orders. Accepts `demand_mult`, `time_mult`, `fuel_price_rm`, `yield_shock` overrides |
+| `GET /api/plan?option=B&scenario=S0` | Full plan with routes, stops, KPIs and unserved orders. Accepts `demand_mult`, `time_mult`, `fuel_price_rm`, `yield_shock`, `deliveries_per_week` overrides, and `hubs=H_CH,H_KV` to fix Option C's hubs |
 | `GET /api/compare?scenario=S0` | KPIs for every option side by side, same overrides |
 | `GET /api/compare/all` | Every preset scenario compared |
 | `GET /api/orders` | Order lines in use |

@@ -8,6 +8,7 @@ const sliders = [
   { key: 'demand_mult', label: 'Demand', min: 0.5, max: 2, step: 0.05, fmt: v => `${Math.round(v * 100)}%` },
   { key: 'fuel_price_rm', label: 'Diesel price', min: 1.5, max: 4, step: 0.05, fmt: v => `RM ${v.toFixed(2)}/L` },
   { key: 'time_mult', label: 'Travel time', min: 0.8, max: 2, step: 0.05, fmt: v => `${Math.round(v * 100)}%` },
+  { key: 'deliveries_per_week', label: 'Deliveries per week', min: 1, max: 7, step: 1, fmt: v => `${v}` },
   { key: 'yield_shock', label: 'Supply left at shocked farms', min: 0.1, max: 1, step: 0.05, fmt: v => `${Math.round(v * 100)}%` },
 ]
 
@@ -60,8 +61,9 @@ function SettingsPage() {
                 Option {o} {custom.data.cheapest === o && '(cheapest)'}
               </div>
               <div style={{ display: 'grid', gap: '8px' }}>
-                <Kpi label="Cost" value={rm(s.cost_rm)} hint={`${rm(s.cost_per_box_rm)} per box`} accent={optionColors[o]} />
+                <Kpi label="Cost per week" value={rm(s.cost_rm)} hint={`${rm(s.cost_per_box_rm)} per box`} accent={optionColors[o]} />
                 <Kpi label="Trucks and CO2" value={`${s.trucks} trucks`} hint={`${num(s.co2_kg)} kg CO2, ${num(s.km)} km`} accent={optionColors[o]} />
+                {o === 'C' && <Kpi label="Hubs" value={custom.data.hubs_opened.length ? custom.data.hubs_opened.join(', ') : 'None'} hint={s.hub_cost_rm ? `${rm(s.hub_cost_rm)} a week` : 'No hub saves money here'} accent={optionColors[o]} />}
                 <Kpi label="Service" value={`${s.on_time_pct}% on time`} hint={`${num(s.unserved_boxes)} boxes unserved, ${num(s.spoiled_boxes, 1)} spoiled`} accent={optionColors[o]} />
               </div>
             </div>
