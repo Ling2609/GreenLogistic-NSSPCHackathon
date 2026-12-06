@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { MapContainer, TileLayer, Marker, Popup, Polyline, Tooltip } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
+import { apiFetch } from './api'
 import L from 'leaflet'
 import markerIcon from 'leaflet/dist/images/marker-icon.png'
 import markerShadow from 'leaflet/dist/images/marker-shadow.png'
@@ -22,16 +23,32 @@ const routeColors = ['#FF5733', '#33FF57', '#3357FF', '#F333FF', '#FFB533'];
 function LiveMapDashboard() { 
   const [orders, setOrders] = useState([])
   const [routingData, setRoutingData] = useState(null)
+  const [status, setStatus] = useState('loading') // 'loading' | 'ready' | 'error'
+  const [error, setError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
-    fetch('http://127.0.0.1:8000/api/orders/pending')
-      .then(res => res.json())
-      .then(data => setOrders(data))
+    let cancelled = false
+    Promise.all([apiFetch('/api/orders/pending'), apiFetch('/api/routes/optimized')])
+      .then(([orderData, routeData]) => {
+        if (cancelled) return
+        setOrders(orderData)
+        setRoutingData(routeData)
+        setStatus('ready')
+      })
+      .catch(err => {
+        if (cancelled) return
+        setError(err.message)
+        setStatus('error')
+      })
+    return () => { cancelled = true }
+  }, [reloadKey])
 
-    fetch('http://127.0.0.1:8000/api/routes/optimized')
-      .then(res => res.json())
-      .then(data => setRoutingData(data))
-  }, [])
+  const retry = () => {
+    setStatus('loading')
+    setError('')
+    setReloadKey(k => k + 1)
+  }
 
   let totalBoxes = 0;
   let totalStops = 0;
@@ -88,7 +105,20 @@ function LiveMapDashboard() {
       <div style={{ flex: 1, padding: '15px', display: 'flex', flexDirection: 'column' }}>
         <h3 style={{ margin: '0 0 10px 0', fontSize: '16px', fontWeight: 'normal', color: '#ccc' }}>Live AI Fleet Routing Monitor</h3>
         
-        <div style={{ flex: 1, borderRadius: '10px', overflow: 'hidden', border: '1px solid #444' }}>
+        <div style={{ flex: 1, borderRadius: '10px', overflow: 'hidden', border: '1px solid #444', position: 'relative' }}>
+          {status !== 'ready' && (
+            <div role={status === 'error' ? 'alert' : 'status'} style={{ position: 'absolute', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(30, 30, 47, 0.85)', padding: '20px' }}>
+              {status === 'loading' ? (
+                <div style={{ color: '#ccc', fontSize: '15px' }}>Loading orders and routes…</div>
+              ) : (
+                <div style={{ maxWidth: '420px', textAlign: 'center', backgroundColor: '#2a2a40', border: '1px solid #FF5733', borderRadius: '10px', padding: '20px' }}>
+                  <div style={{ color: '#FF8a70', fontWeight: 'bold', marginBottom: '8px' }}>Dispatch data didn't load</div>
+                  <div style={{ color: '#ccc', fontSize: '13px', marginBottom: '15px' }}>{error}</div>
+                  <button type="button" onClick={retry} style={{ padding: '8px 18px', backgroundColor: '#3357FF', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>Try again</button>
+                </div>
+              )}
+            </div>
+          )}
           <MapContainer center={[3.8, 101.5]} zoom={8} style={{ height: '100%', width: '100%' }}>
             
             <TileLayer
