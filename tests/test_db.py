@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from engine.data import SHEETS, OPTIONAL_SHEETS
+from conftest import sign_in
 
 SAMPLE = os.path.join(os.path.dirname(__file__), "..", "data", "sample")
 
@@ -30,7 +31,7 @@ def make_client(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
     import main
     importlib.reload(main)
-    return TestClient(main.app)
+    return sign_in(TestClient(main.app))
 
 
 def test_orders_survive_a_restart(monkeypatch, tmp_path):

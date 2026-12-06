@@ -6,6 +6,12 @@ export const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 // Comparing every scenario re-plans all options, so allow time for it
 const TIMEOUT_MS = 30000
 
+// The sign-in token lives in localStorage so a refresh keeps you signed in.
+const TOKEN_KEY = 'gl-token'
+export const getToken = () => localStorage.getItem(TOKEN_KEY)
+export const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY))
+export const authHeaders = () => (getToken() ? { Authorization: `Bearer ${getToken()}` } : {})
+
 // fetch JSON from the API. Throws an Error with a readable message when the
 // API is down, slow, or answers with an error.
 export async function apiFetch(path, options = {}) {
@@ -13,7 +19,9 @@ export async function apiFetch(path, options = {}) {
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   let response
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, signal: controller.signal })
+    response = await fetch(`${API_BASE}${path}`, {
+      ...options, headers: { ...authHeaders(), ...(options.headers || {}) }, signal: controller.signal,
+    })
   } catch (err) {
     if (err.name === 'AbortError') {
       throw new Error(`The routing API at ${API_BASE} took too long to answer.`, { cause: err })
@@ -28,6 +36,10 @@ export async function apiFetch(path, options = {}) {
     body = await response.json()
   } catch {
     // non-JSON answer; handled below
+  }
+  if (response.status === 401 && getToken()) {
+    setToken(null)
+    window.dispatchEvent(new Event('gl-signed-out'))
   }
   if (!response.ok) {
     const detail = body && body.detail
