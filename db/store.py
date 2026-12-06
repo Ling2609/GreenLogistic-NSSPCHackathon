@@ -1,0 +1,161 @@
+"""Moving data between the database and the planning engine's Dataset."""
+
+from __future__ import annotations
+
+import math
+
+import pandas as pd
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from engine.data import Dataset, DataError
+from . import models as m
+
+# Dataset frame -> model. Only the model's columns are stored; extra workbook columns are ignored.
+MASTER = [
+    ("farms", m.Farm),
+    ("products", m.Product),
+    ("customers", m.Customer),
+    ("vehicles", m.VehicleType),
+    ("hubs", m.Hub),
+    ("farm_products", m.FarmProduct),
+]
+
+
+def _columns(model) -> list[str]:
+    return [c.name for c in model.__table__.columns if not (c.primary_key and c.autoincrement is True and c.name == "id")]
+
+
+def _clean(value):
+    if value is None:
+        return None
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if hasattr(value, "item"):  # numpy scalar
+        return value.item()
+    return value
+
+
+def _rows(df: pd.DataFrame | None, model) -> list[dict]:
+    if df is None or df.empty:
+        return []
+    cols = [c for c in _columns(model) if c in df.columns]
+    return [{c: _clean(r[c]) for c in cols} for _, r in df.iterrows()]
+
+
+def is_empty(session: Session) -> bool:
+    return session.scalar(select(func.count()).select_from(m.Farm)) == 0
+
+
+def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
+    """Replace farms, products, customers, vehicles, hubs, capacities and imported demand with the dataset's.
+    Orders typed into the app are kept when their customer and product still exist."""
+    manual = [
+        {c: getattr(o, c) for c in ("customer_id", "sku_id", "boxes", "cold_storage_requested", "max_lead_time_h",
+                                     "status", "source", "created_at")}
+        for o in session.scalars(select(m.Order).where(m.Order.source == "manual"))
+    ]
+    manual_customers = {
+        c.customer_id: {k: getattr(c, k) for k in _columns(m.Customer)}
+        for c in session.scalars(select(m.Customer).where(m.Customer.customer_id.in_({o["customer_id"] for o in manual})))
+    }
+    trucks = [{c: getattr(t, c) for c in ("truck_id", "vehicle_type_id", "base", "driver_id", "status")}
+              for t in session.scalars(select(m.Truck))]
+    session.execute(delete(m.Truck))
+    for model in (m.Order, m.FarmProduct, m.Hub, m.VehicleType, m.Customer, m.Product, m.Farm):
+        session.execute(delete(model))
+
+    counts = {}
+    for attr, model in MASTER:
+        rows = _rows(getattr(data, attr), model)
+        if rows:
+            session.execute(model.__table__.insert(), rows)
+        counts[attr] = len(rows)
+
+    customers = set(data.customers["customer_id"])
+    products = set(data.products["sku_id"])
+    demand = []
+    for _, r in data.demand.iterrows():
+        if r["customer_id"] not in customers or r["sku_id"] not in products:
+            continue
+        cold = r.get("cold_storage_requested", 0)
+        lead = r.get("max_lead_time_h", 48)
+        demand.append({
+            "customer_id": r["customer_id"], "sku_id": r["sku_id"], "boxes": float(r["weekly_demand_mean_boxes"]),
+            "cold_storage_requested": bool(int(_clean(cold) or 0)), "max_lead_time_h": float(_clean(lead) or 48),
+            "status": "PENDING", "source": "import",
+        })
+    if demand:
+        session.execute(m.Order.__table__.insert(), demand)
+    counts["orders"] = len(demand)
+
+    kept = 0
+    for o in manual:
+        if o["sku_id"] not in products:
+            continue
+        if o["customer_id"] not in customers:
+            saved = manual_customers.get(o["customer_id"])
+            if not saved:
+                continue
+            session.add(m.Customer(**saved))
+            customers.add(o["customer_id"])
+        session.add(m.Order(**o))
+        kept += 1
+    counts["manual_orders_kept"] = kept
+
+    vehicle_types = set(data.vehicles["vehicle_type_id"])
+    kept_trucks = [t for t in trucks if t["vehicle_type_id"] in vehicle_types]
+    for t in kept_trucks:
+        session.add(m.Truck(**t))
+    counts["trucks_kept"] = len(kept_trucks)
+
+    session.add(m.ImportRun(filename=filename, source=data.source, counts=counts))
+    session.commit()
+    return counts
+
+
+def _frame(session: Session, model) -> pd.DataFrame:
+    rows = [{c: getattr(obj, c) for c in _columns(model)} for obj in session.scalars(select(model))]
+    return pd.DataFrame(rows, columns=_columns(model))
+
+
+def load_from_db(session: Session, statuses: tuple | None = None) -> Dataset:
+    """Build the planner's Dataset from the database. By default every order except cancelled ones
+    (the weekly picture for what-ifs); pass statuses to plan only, say, confirmed orders."""
+    if is_empty(session):
+        raise DataError("The database has no data yet. Import a workbook first.")
+    q = select(m.Order).where(m.Order.status.in_(statuses)) if statuses else select(m.Order).where(m.Order.status != "CANCELLED")
+    orders = session.scalars(q).all()
+    demand = pd.DataFrame([{
+        "order_id": o.id, "customer_id": o.customer_id, "sku_id": o.sku_id, "weekly_demand_mean_boxes": o.boxes,
+        "cold_storage_requested": int(bool(o.cold_storage_requested)), "max_lead_time_h": o.max_lead_time_h,
+    } for o in orders], columns=["order_id", "customer_id", "sku_id", "weekly_demand_mean_boxes",
+                                  "cold_storage_requested", "max_lead_time_h"])
+    hubs = _frame(session, m.Hub)
+    last = session.scalars(select(m.ImportRun).order_by(m.ImportRun.id.desc())).first()
+    return Dataset(
+        farms=_frame(session, m.Farm), products=_frame(session, m.Product),
+        farm_products=_frame(session, m.FarmProduct).drop(columns=["id"], errors="ignore"),
+        customers=_frame(session, m.Customer), demand=demand, vehicles=_frame(session, m.VehicleType),
+        source=last.source if last else "database", hubs=hubs if not hubs.empty else None,
+    )
+
+
+def add_order(session: Session, *, customer_id: str, sku_id: str, boxes: int, lat: float, lon: float, state: str = "",
+              cold: bool = False, max_lead_time_h: float = 48) -> m.Order:
+    customer_id, sku_id = customer_id.strip().upper(), sku_id.strip().upper()
+    if session.get(m.Product, sku_id) is None:
+        raise DataError(f"Unknown product {sku_id}.")
+    if session.get(m.Customer, customer_id) is None:
+        session.add(m.Customer(customer_id=customer_id, lat=lat, lon=lon, state=state or None))
+    order = m.Order(customer_id=customer_id, sku_id=sku_id, boxes=boxes, cold_storage_requested=cold,
+                    max_lead_time_h=max_lead_time_h, source="manual")
+    session.add(order)
+    session.commit()
+    return order
+
+
+def import_history(session: Session, limit: int = 20) -> list[dict]:
+    runs = session.scalars(select(m.ImportRun).order_by(m.ImportRun.id.desc()).limit(limit))
+    return [{"id": r.id, "filename": r.filename, "source": r.source, "counts": r.counts,
+             "created_at": r.created_at.isoformat()} for r in runs]

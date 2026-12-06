@@ -1,83 +1,152 @@
-import { useState } from 'react';
-import { Truck, CheckCircle, Wrench, AlertCircle } from 'lucide-react';
+import { useState } from 'react'
+import { Truck, Plus } from 'lucide-react'
+import { apiFetch, useApi } from './api'
+import { Page, Card, ErrorBox, Spinner } from './ui'
+import { can, useAuth } from './auth'
+import { optionColors, optionNames, rm, truckStatus } from './theme'
+import { GroupedBarChart } from './charts'
 
-function FleetPage() {
-  // Mock data for the FYP presentation to make it look like a real active fleet
-  const [fleet] = useState([
-    { id: 'T-1001', type: 'Heavy Lorry', capacity: 2000, region: 'Johor', status: 'Active', health: '98%' },
-    { id: 'T-1002', type: 'Standard Truck', capacity: 800, region: 'Selangor', status: 'Active', health: '95%' },
-    { id: 'T-1003', type: 'Standard Truck', capacity: 800, region: 'Selangor', status: 'Maintenance', health: '45%' },
-    { id: 'T-1004', type: 'Light Van', capacity: 300, region: 'Perak', status: 'Active', health: '88%' },
-    { id: 'T-1005', type: 'Heavy Lorry', capacity: 2000, region: 'Pahang', status: 'Off-Duty', health: '92%' },
-    { id: 'T-1006', type: 'Standard Truck', capacity: 800, region: 'Penang', status: 'Active', health: '99%' },
-  ]);
+function TrucksCard({ vehicles }) {
+  const { user } = useAuth()
+  const manager = can.manage(user)
+  const trucks = useApi('/api/trucks')
+  const users = useApi(manager ? '/api/users' : null)
+  const drivers = (users.data || []).filter(u => u.role === 'driver' && u.active)
+  const driverName = Object.fromEntries((users.data || []).map(u => [u.id, u.name]))
+  const [form, setForm] = useState({ truck_id: '', vehicle_type_id: '', driver_id: '' })
+  const [busy, setBusy] = useState(null)
+  const [status, setStatus] = useState(null)
+  const typeName = Object.fromEntries(vehicles.map(v => [v.vehicle_type_id, v.vehicle_name || v.vehicle_type_id]))
 
-  const getStatusIcon = (status) => {
-    switch(status) {
-      case 'Active': return <CheckCircle size={16} color="#33FF57" />;
-      case 'Maintenance': return <Wrench size={16} color="#FF5733" />;
-      case 'Off-Duty': return <AlertCircle size={16} color="#FFB533" />;
-      default: return null;
+  const send = async (path, method, body, key) => {
+    setBusy(key)
+    setStatus(null)
+    try {
+      await apiFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      trucks.reload()
+      return true
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
+      return false
+    } finally {
+      setBusy(null)
     }
-  };
+  }
 
-  const getStatusColor = (status) => {
-    switch(status) {
-      case 'Active': return '#1a4025';
-      case 'Maintenance': return '#4a2520';
-      case 'Off-Duty': return '#4a3f20';
-      default: return '#2a2a40';
-    }
-  };
+  const add = async (e) => {
+    e.preventDefault()
+    const ok = await send('/api/trucks', 'POST', { ...form, driver_id: form.driver_id ? Number(form.driver_id) : null }, 'add')
+    if (ok) { setStatus({ ok: true, text: `Truck ${form.truck_id.toUpperCase()} added.` }); setForm({ truck_id: '', vehicle_type_id: '', driver_id: '' }) }
+  }
 
   return (
-    <div style={{ padding: '30px', maxWidth: '1000px', margin: '0 auto', color: 'white' }}>
-      <h2 style={{ color: '#A9D08E', borderBottom: '1px solid #444', paddingBottom: '10px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-        <Truck /> Fleet Management Network
-      </h2>
-      <p style={{ color: '#aaa', marginBottom: '30px' }}>
-        Real-time status of all physical logistic assets currently registered to the AI routing engine.
-      </p>
-
-      {/* Fleet Data Table */}
-      <div style={{ backgroundColor: '#2a2a40', borderRadius: '12px', border: '1px solid #444', overflow: 'hidden' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-          <thead>
-            <tr style={{ backgroundColor: '#1e1e2f', borderBottom: '2px solid #444', color: '#ccc' }}>
-              <th style={{ padding: '15px 20px', fontWeight: 'normal' }}>Vehicle ID</th>
-              <th style={{ padding: '15px 20px', fontWeight: 'normal' }}>Asset Type</th>
-              <th style={{ padding: '15px 20px', fontWeight: 'normal' }}>Max Capacity</th>
-              <th style={{ padding: '15px 20px', fontWeight: 'normal' }}>Current Region</th>
-              <th style={{ padding: '15px 20px', fontWeight: 'normal' }}>Operational Status</th>
-              <th style={{ padding: '15px 20px', fontWeight: 'normal' }}>Engine Health</th>
-            </tr>
-          </thead>
+    <Card flush title="Trucks" aside={trucks.data ? `${trucks.data.filter(t => t.status === 'AVAILABLE').length} of ${trucks.data.length} available` : null}>
+      {manager && (
+        <form className="form-grid" onSubmit={add} style={{ padding: '4px 22px 18px' }}>
+          <div className="field"><label htmlFor="t-plate">Plate number</label><input id="t-plate" className="input" required placeholder="BKV 1234" value={form.truck_id} onChange={e => setForm({ ...form, truck_id: e.target.value })} /></div>
+          <div className="field">
+            <label htmlFor="t-type">Vehicle type</label>
+            <select id="t-type" className="input" required value={form.vehicle_type_id} onChange={e => setForm({ ...form, vehicle_type_id: e.target.value })}>
+              <option value="">Choose…</option>
+              {vehicles.map(v => <option key={v.vehicle_type_id} value={v.vehicle_type_id}>{v.vehicle_name || v.vehicle_type_id}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="t-driver">Regular driver</label>
+            <select id="t-driver" className="input" value={form.driver_id} onChange={e => setForm({ ...form, driver_id: e.target.value })}>
+              <option value="">None yet</option>
+              {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+          <div className="form-actions" style={{ gridColumn: 'auto', alignSelf: 'end' }}>
+            <button type="submit" className="btn" disabled={busy === 'add'} aria-busy={busy === 'add'}>{busy === 'add' ? <Spinner /> : <Plus size={17} aria-hidden="true" />} Add truck</button>
+          </div>
+          {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ gridColumn: '1 / -1' }}>{status.text}</div>}
+        </form>
+      )}
+      <div className="table-wrap">
+        <table className="table">
+          <thead><tr><th>Plate</th><th>Type</th><th>Driver</th><th>Status</th></tr></thead>
           <tbody>
-            {fleet.map((vehicle, index) => (
-              <tr key={vehicle.id} style={{ borderBottom: index === fleet.length - 1 ? 'none' : '1px solid #333' }}>
-                <td style={{ padding: '15px 20px', fontWeight: 'bold' }}>{vehicle.id}</td>
-                <td style={{ padding: '15px 20px', color: '#aaa' }}>{vehicle.type}</td>
-                <td style={{ padding: '15px 20px' }}>{vehicle.capacity} boxes</td>
-                <td style={{ padding: '15px 20px', color: '#aaa' }}>{vehicle.region}</td>
-                <td style={{ padding: '15px 20px' }}>
-                  <span style={{ 
-                    display: 'inline-flex', alignItems: 'center', gap: '8px', 
-                    backgroundColor: getStatusColor(vehicle.status), 
-                    padding: '5px 12px', borderRadius: '20px', fontSize: '13px' 
-                  }}>
-                    {getStatusIcon(vehicle.status)} {vehicle.status}
-                  </span>
-                </td>
-                <td style={{ padding: '15px 20px', color: parseInt(vehicle.health) < 50 ? '#FF5733' : '#A9D08E' }}>
-                  {vehicle.health}
-                </td>
+            {trucks.data?.length === 0 && <tr><td colSpan={4} className="muted">No trucks yet. Add your first one above.</td></tr>}
+            {trucks.data?.map(t => (
+              <tr key={t.truck_id}>
+                <td><strong>{t.truck_id}</strong></td>
+                <td>{typeName[t.vehicle_type_id] || t.vehicle_type_id}</td>
+                <td>{manager ? (
+                  <select className="input" style={{ minHeight: 34, maxWidth: 220 }} aria-label={`Driver for ${t.truck_id}`} value={t.driver_id || ''}
+                    onChange={e => send(`/api/trucks/${encodeURIComponent(t.truck_id)}`, 'PATCH', { driver_id: e.target.value ? Number(e.target.value) : null }, t.truck_id)}>
+                    <option value="">None</option>
+                    {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </select>
+                ) : (driverName[t.driver_id] || (t.driver_id ? `Driver ${t.driver_id}` : <span className="muted">None</span>))}</td>
+                <td>{manager ? (
+                  <select className="input" style={{ minHeight: 34, maxWidth: 180 }} aria-label={`Status of ${t.truck_id}`} value={t.status}
+                    onChange={e => send(`/api/trucks/${encodeURIComponent(t.truck_id)}`, 'PATCH', { status: e.target.value }, t.truck_id)}>
+                    {Object.entries(truckStatus).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
+                  </select>
+                ) : <span className={`pill ${truckStatus[t.status][1]}`}>{truckStatus[t.status][0]}</span>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-    </div>
-  );
+    </Card>
+  )
 }
 
-export default FleetPage;
+function FleetPage() {
+  const catalog = useApi('/api/catalog')
+  const cmp = useApi('/api/compare?scenario=S0')
+  const vehicles = catalog.data?.vehicles || []
+  const options = cmp.data ? Object.entries(cmp.data.options) : []
+
+  return (
+    <Page icon={<Truck size={22} />} title="Fleet"
+      intro="Your trucks, and the vehicle types the planner can use with what each costs to run.">
+      {catalog.error && <ErrorBox title="Vehicles didn't load" message={catalog.error} onRetry={catalog.reload} />}
+      <TrucksCard vehicles={vehicles} />
+      <Card flush title="Vehicle types" aside="From the Vehicles sheet">
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Vehicle</th><th>Cold chain</th><th className="num">Capacity</th><th className="num">Speed</th>
+                <th className="num">Diesel</th><th className="num">Per trip</th><th className="num">Maintenance</th>
+                {options.map(([o]) => <th key={o} className="num" style={{ color: optionColors[o] }}>{optionNames[o]} trips</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {catalog.loading && [0, 1, 2].map(i => <tr key={i}><td colSpan={7}><div className="skeleton" style={{ height: 18 }} /></td></tr>)}
+              {vehicles.map(v => (
+                <tr key={v.vehicle_type_id}>
+                  <td><strong>{v.vehicle_name || v.vehicle_type_id}</strong><div className="small muted">{v.vehicle_type_id}</div></td>
+                  <td><span className={`pill ${Number(v.cold) ? 'is-cold' : 'is-amb'}`}>{Number(v.cold) ? 'Refrigerated' : 'Ambient'}</span></td>
+                  <td className="num">{v.capacity_boxes} boxes</td>
+                  <td className="num">{v.avg_speed_kmph} km/h</td>
+                  <td className="num">{v.fuel_l_per_km} L/km</td>
+                  <td className="num">{rm(v.fixed_cost_per_trip_rm)}</td>
+                  <td className="num">RM {Number(v.maintenance_rm_per_km).toFixed(2)}/km</td>
+                  {options.map(([o, s]) => <td key={o} className="num">{s.trucks_by_type[v.vehicle_type_id] || 0}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      {cmp.data && vehicles.length > 0 && (
+        <Card>
+          <GroupedBarChart title="Truck trips per week by vehicle type, normal week"
+            series={options.map(([o]) => ({ id: o, label: optionNames[o], color: optionColors[o] }))}
+            groups={vehicles.map(v => ({
+              id: v.vehicle_type_id, label: v.vehicle_name || v.vehicle_type_id,
+              values: Object.fromEntries(options.map(([o, s]) => [o, s.trucks_by_type[v.vehicle_type_id] || 0])),
+            }))}
+            tipFmt={v => `${v} trips`} height={240} />
+        </Card>
+      )}
+    </Page>
+  )
+}
+
+export default FleetPage

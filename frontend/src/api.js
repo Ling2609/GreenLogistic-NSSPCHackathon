@@ -1,7 +1,16 @@
+import { useEffect, useState } from 'react'
+
 // One place for the API address. Set VITE_API_URL in frontend/.env to point somewhere else.
 export const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 
-const TIMEOUT_MS = 10000
+// Comparing every scenario re-plans all options, so allow time for it
+const TIMEOUT_MS = 30000
+
+// The sign-in token lives in localStorage so a refresh keeps you signed in.
+const TOKEN_KEY = 'gl-token'
+export const getToken = () => localStorage.getItem(TOKEN_KEY)
+export const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY))
+export const authHeaders = () => (getToken() ? { Authorization: `Bearer ${getToken()}` } : {})
 
 // fetch JSON from the API. Throws an Error with a readable message when the
 // API is down, slow, or answers with an error.
@@ -10,7 +19,9 @@ export async function apiFetch(path, options = {}) {
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   let response
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, signal: controller.signal })
+    response = await fetch(`${API_BASE}${path}`, {
+      ...options, headers: { ...authHeaders(), ...(options.headers || {}) }, signal: controller.signal,
+    })
   } catch (err) {
     if (err.name === 'AbortError') {
       throw new Error(`The routing API at ${API_BASE} took too long to answer.`, { cause: err })
@@ -26,10 +37,34 @@ export async function apiFetch(path, options = {}) {
   } catch {
     // non-JSON answer; handled below
   }
+  if (response.status === 401 && getToken()) {
+    setToken(null)
+    window.dispatchEvent(new Event('gl-signed-out'))
+  }
   if (!response.ok) {
     const detail = body && body.detail
     const message = typeof detail === 'string' ? detail : `The routing API answered with error ${response.status}.`
     throw new Error(message)
   }
   return body
+}
+
+// Load one API path and keep loading/error state. Call reload() to fetch again.
+// previous is the last data that loaded for any path, so a page can keep showing it while new data loads.
+export function useApi(path) {
+  const [state, setState] = useState({ path: null, data: null, error: '', last: null })
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    if (!path) return undefined
+    let cancelled = false
+    apiFetch(path)
+      .then(data => { if (!cancelled) setState({ path, data, error: '', last: data }) })
+      .catch(err => { if (!cancelled) setState(s => ({ path, data: null, error: err.message, last: s.last })) })
+    return () => { cancelled = true }
+  }, [path, reloadKey])
+
+  const current = state.path === path
+  const reload = () => { setState(s => ({ ...s, path: null, data: null, error: '' })); setReloadKey(k => k + 1) }
+  return { data: current ? state.data : null, previous: state.last, error: current ? state.error : '', loading: !current, reload }
 }
