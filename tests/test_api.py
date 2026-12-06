@@ -1,0 +1,44 @@
+import importlib
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("GREENLOGISTICS_DATASET", str(tmp_path / "missing.xlsx"))
+    import main
+    importlib.reload(main)
+    return TestClient(main.app)
+
+
+def test_status_uses_sample_data(client):
+    body = client.get("/api/status").json()
+    assert body["ready"] is True
+    assert body["source"] == "sample"
+
+
+def test_plan_and_compare(client):
+    p = client.get("/api/plan", params={"option": "A", "scenario": "S1"}).json()
+    assert p["option"] == "A" and p["scenario"]["id"] == "S1"
+    c = client.get("/api/compare", params={"scenario": "S0", "fuel_price_rm": 3.0}).json()
+    assert c["scenario"]["fuel_price_rm"] == 3.0
+    assert set(c["options"]) == {"A", "B"}
+
+
+def test_bad_inputs_get_clear_errors(client):
+    assert client.get("/api/plan", params={"option": "Z"}).status_code == 404
+    assert client.get("/api/plan", params={"scenario": "S9"}).status_code == 404
+    assert client.get("/api/compare", params={"demand_mult": -1}).status_code == 422
+    r = client.post("/api/orders/new", json={"customer_id": "C1", "sku_id": "NOPE", "boxes": 1, "lat": 3, "lon": 101})
+    assert r.status_code == 422 and "Unknown product" in r.json()["detail"]
+
+
+def test_add_order_shows_in_orders(client):
+    n = len(client.get("/api/orders").json())
+    r = client.post("/api/orders/new", json={"customer_id": "c777", "sku_id": "SKU_TOM", "boxes": 5,
+                                             "lat": 3.1, "lon": 101.6, "state": "Selangor"})
+    assert r.status_code == 200
+    orders = client.get("/api/orders").json()
+    assert len(orders) == n + 1
+    assert orders[-1]["customer_id"] == "C777"

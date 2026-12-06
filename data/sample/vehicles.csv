@@ -1,0 +1,4 @@
+vehicle_type_id,vehicle_name,cold,capacity_boxes,avg_speed_kmph,fuel_l_per_km,fixed_cost_per_trip_rm,maintenance_rm_per_km
+VAN_AMB,Ambient van,0,150,60,0.12,80,0.15
+LORRY_AMB,Ambient lorry,0,600,50,0.25,180,0.30
+REEFER_TRK,Refrigerated truck,1,500,50,0.32,250,0.40
