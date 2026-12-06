@@ -1,8 +1,99 @@
-import { Truck } from 'lucide-react'
-import { useApi } from './api'
-import { Page, Card, ErrorBox } from './ui'
-import { optionColors, optionNames, rm } from './theme'
+import { useState } from 'react'
+import { Truck, Plus } from 'lucide-react'
+import { apiFetch, useApi } from './api'
+import { Page, Card, ErrorBox, Spinner } from './ui'
+import { can, useAuth } from './auth'
+import { optionColors, optionNames, rm, truckStatus } from './theme'
 import { GroupedBarChart } from './charts'
+
+function TrucksCard({ vehicles }) {
+  const { user } = useAuth()
+  const manager = can.manage(user)
+  const trucks = useApi('/api/trucks')
+  const users = useApi(manager ? '/api/users' : null)
+  const drivers = (users.data || []).filter(u => u.role === 'driver' && u.active)
+  const driverName = Object.fromEntries((users.data || []).map(u => [u.id, u.name]))
+  const [form, setForm] = useState({ truck_id: '', vehicle_type_id: '', driver_id: '' })
+  const [busy, setBusy] = useState(null)
+  const [status, setStatus] = useState(null)
+  const typeName = Object.fromEntries(vehicles.map(v => [v.vehicle_type_id, v.vehicle_name || v.vehicle_type_id]))
+
+  const send = async (path, method, body, key) => {
+    setBusy(key)
+    setStatus(null)
+    try {
+      await apiFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      trucks.reload()
+      return true
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
+      return false
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const add = async (e) => {
+    e.preventDefault()
+    const ok = await send('/api/trucks', 'POST', { ...form, driver_id: form.driver_id ? Number(form.driver_id) : null }, 'add')
+    if (ok) { setStatus({ ok: true, text: `Truck ${form.truck_id.toUpperCase()} added.` }); setForm({ truck_id: '', vehicle_type_id: '', driver_id: '' }) }
+  }
+
+  return (
+    <Card flush title="Trucks" aside={trucks.data ? `${trucks.data.filter(t => t.status === 'AVAILABLE').length} of ${trucks.data.length} available` : null}>
+      {manager && (
+        <form className="form-grid" onSubmit={add} style={{ padding: '4px 22px 18px' }}>
+          <div className="field"><label htmlFor="t-plate">Plate number</label><input id="t-plate" className="input" required placeholder="BKV 1234" value={form.truck_id} onChange={e => setForm({ ...form, truck_id: e.target.value })} /></div>
+          <div className="field">
+            <label htmlFor="t-type">Vehicle type</label>
+            <select id="t-type" className="input" required value={form.vehicle_type_id} onChange={e => setForm({ ...form, vehicle_type_id: e.target.value })}>
+              <option value="">Choose…</option>
+              {vehicles.map(v => <option key={v.vehicle_type_id} value={v.vehicle_type_id}>{v.vehicle_name || v.vehicle_type_id}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="t-driver">Regular driver</label>
+            <select id="t-driver" className="input" value={form.driver_id} onChange={e => setForm({ ...form, driver_id: e.target.value })}>
+              <option value="">None yet</option>
+              {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+          <div className="form-actions" style={{ gridColumn: 'auto', alignSelf: 'end' }}>
+            <button type="submit" className="btn" disabled={busy === 'add'} aria-busy={busy === 'add'}>{busy === 'add' ? <Spinner /> : <Plus size={17} aria-hidden="true" />} Add truck</button>
+          </div>
+          {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ gridColumn: '1 / -1' }}>{status.text}</div>}
+        </form>
+      )}
+      <div className="table-wrap">
+        <table className="table">
+          <thead><tr><th>Plate</th><th>Type</th><th>Driver</th><th>Status</th></tr></thead>
+          <tbody>
+            {trucks.data?.length === 0 && <tr><td colSpan={4} className="muted">No trucks yet. Add your first one above.</td></tr>}
+            {trucks.data?.map(t => (
+              <tr key={t.truck_id}>
+                <td><strong>{t.truck_id}</strong></td>
+                <td>{typeName[t.vehicle_type_id] || t.vehicle_type_id}</td>
+                <td>{manager ? (
+                  <select className="input" style={{ minHeight: 34, maxWidth: 220 }} aria-label={`Driver for ${t.truck_id}`} value={t.driver_id || ''}
+                    onChange={e => send(`/api/trucks/${encodeURIComponent(t.truck_id)}`, 'PATCH', { driver_id: e.target.value ? Number(e.target.value) : null }, t.truck_id)}>
+                    <option value="">None</option>
+                    {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </select>
+                ) : (driverName[t.driver_id] || (t.driver_id ? `Driver ${t.driver_id}` : <span className="muted">None</span>))}</td>
+                <td>{manager ? (
+                  <select className="input" style={{ minHeight: 34, maxWidth: 180 }} aria-label={`Status of ${t.truck_id}`} value={t.status}
+                    onChange={e => send(`/api/trucks/${encodeURIComponent(t.truck_id)}`, 'PATCH', { status: e.target.value }, t.truck_id)}>
+                    {Object.entries(truckStatus).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
+                  </select>
+                ) : <span className={`pill ${truckStatus[t.status][1]}`}>{truckStatus[t.status][0]}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
 
 function FleetPage() {
   const catalog = useApi('/api/catalog')
@@ -12,8 +103,9 @@ function FleetPage() {
 
   return (
     <Page icon={<Truck size={22} />} title="Fleet"
-      intro="The vehicle types the planner can use, what each costs to run, and how many trips each option needs in a normal week.">
+      intro="Your trucks, and the vehicle types the planner can use with what each costs to run.">
       {catalog.error && <ErrorBox title="Vehicles didn't load" message={catalog.error} onRetry={catalog.reload} />}
+      <TrucksCard vehicles={vehicles} />
       <Card flush title="Vehicle types" aside="From the Vehicles sheet">
         <div className="table-wrap">
           <table className="table">
@@ -53,7 +145,6 @@ function FleetPage() {
             tipFmt={v => `${v} trips`} height={240} />
         </Card>
       )}
-      <p className="small muted">Registering individual trucks, drivers and their availability comes in a later update.</p>
     </Page>
   )
 }

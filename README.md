@@ -50,6 +50,15 @@ Everyone signs in. What each role sees:
 
 On a fresh database the API adds one demo account per role, all with the password `greenlogistics` (dispatcher@demo.local, farm@demo.local, hub@demo.local, buyer@demo.local, driver@demo.local). **Before real use**, set `GREENLOGISTICS_DEMO_USERS=0`, create your own dispatcher with `python -m db.users create --email you@coop.my --name "Your name" --role dispatcher`, and turn the demo accounts off on the Accounts page. Passwords are stored as scrypt hashes; sign-in tokens last 7 days and only their SHA-256 is stored.
 
+## Running a day
+
+1. Orders come in as **Waiting to confirm** (from the workbook, a buyer, or the dispatcher).
+2. The dispatcher confirms them on the Orders page (one by one or **Confirm all**).
+3. On **Today's dispatch**, pick an option and plan the confirmed orders. Each run gets an available truck of the right type from the Fleet page; orders move to **On a truck plan**, or **No supply** if no farm could cover them.
+4. **Send out** a run when it leaves (orders go **On the road**) and **Mark completed** when it's delivered (orders become **Delivered** once every run carrying them is done). Drivers do the same from **My runs** on their phone.
+
+Buyers can cancel their own orders until they're confirmed; the dispatcher can cancel any open order. Cancelled orders leave every plan and what-if.
+
 ## Tests
 
 ```bash

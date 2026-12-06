@@ -59,6 +59,9 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
         c.customer_id: {k: getattr(c, k) for k in _columns(m.Customer)}
         for c in session.scalars(select(m.Customer).where(m.Customer.customer_id.in_({o["customer_id"] for o in manual})))
     }
+    trucks = [{c: getattr(t, c) for c in ("truck_id", "vehicle_type_id", "base", "driver_id", "status")}
+              for t in session.scalars(select(m.Truck))]
+    session.execute(delete(m.Truck))
     for model in (m.Order, m.FarmProduct, m.Hub, m.VehicleType, m.Customer, m.Product, m.Farm):
         session.execute(delete(model))
 
@@ -100,6 +103,12 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
         kept += 1
     counts["manual_orders_kept"] = kept
 
+    vehicle_types = set(data.vehicles["vehicle_type_id"])
+    kept_trucks = [t for t in trucks if t["vehicle_type_id"] in vehicle_types]
+    for t in kept_trucks:
+        session.add(m.Truck(**t))
+    counts["trucks_kept"] = len(kept_trucks)
+
     session.add(m.ImportRun(filename=filename, source=data.source, counts=counts))
     session.commit()
     return counts
@@ -110,11 +119,13 @@ def _frame(session: Session, model) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=_columns(model))
 
 
-def load_from_db(session: Session) -> Dataset:
-    """Build the planner's Dataset from the database. Cancelled orders are left out."""
+def load_from_db(session: Session, statuses: tuple | None = None) -> Dataset:
+    """Build the planner's Dataset from the database. By default every order except cancelled ones
+    (the weekly picture for what-ifs); pass statuses to plan only, say, confirmed orders."""
     if is_empty(session):
         raise DataError("The database has no data yet. Import a workbook first.")
-    orders = session.scalars(select(m.Order).where(m.Order.status != "CANCELLED")).all()
+    q = select(m.Order).where(m.Order.status.in_(statuses)) if statuses else select(m.Order).where(m.Order.status != "CANCELLED")
+    orders = session.scalars(q).all()
     demand = pd.DataFrame([{
         "order_id": o.id, "customer_id": o.customer_id, "sku_id": o.sku_id, "weekly_demand_mean_boxes": o.boxes,
         "cold_storage_requested": int(bool(o.cold_storage_requested)), "max_lead_time_h": o.max_lead_time_h,
