@@ -173,6 +173,7 @@ class DispatchRun(Base):
     cost_rm: Mapped[float] = mapped_column(Float)
     stops: Mapped[list] = mapped_column(JSON, default=list)
     path: Mapped[list] = mapped_column(JSON, default=list)
+    pickups: Mapped[list | None] = mapped_column(JSON, default=list)  # [{farm_id, lines}] loaded at each farm
     truck_id: Mapped[str | None] = mapped_column(ForeignKey("trucks.truck_id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(20), default="PLANNED")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import threading
 from dataclasses import asdict
 from typing import Optional
 
@@ -46,13 +47,29 @@ DATA_ERROR = None
 Session = None
 
 
-def reload_data():
-    """Rebuild the planner's dataset from the database after any change."""
-    global DATA, DATA_ERROR
+DATA_VERSION = 0  # goes up on every reload, so cached plans for older data are never reused
+_stale = False  # the database changed since DATA was loaded
+_reload_lock = threading.Lock()
+_snapshot = [(None, 0)]
+
+
+def _load_data():
+    global DATA, DATA_ERROR, DATA_VERSION, _stale
+    _stale = False
     with Session() as session:
-        DATA = store.load_from_db(session)
-    geo.prefetch(geo.dataset_points(DATA))  # road distances from OSRM when GREENLOGISTICS_OSRM_URL is set
+        fresh = store.load_from_db(session)
+    geo.prefetch(geo.dataset_points(fresh))  # road distances from OSRM when GREENLOGISTICS_OSRM_URL is set
+    DATA_VERSION += 1
+    DATA = fresh
+    _snapshot[0] = (fresh, DATA_VERSION)  # one assignment, so readers never see a mismatched pair
     DATA_ERROR = None
+
+
+def reload_data():
+    """Call after any change to the database. The planner's dataset is rebuilt the next time someone
+    needs it, so a burst of new orders costs one rebuild, not one each."""
+    global _stale
+    _stale = True
 
 
 def start():
@@ -68,7 +85,7 @@ def start():
                 store.import_dataset(session, data, os.path.basename(workbook) if workbook else "sample data")
             if os.getenv("GREENLOGISTICS_DEMO_USERS", "1") != "0" and auth.ensure_demo_users(session):
                 print("Added demo accounts (password 'greenlogistics'). Set GREENLOGISTICS_DEMO_USERS=0 before going live.")
-        reload_data()
+        _load_data()
         print(f"GreenLogistics API ready, using {DATA.source} data from the database.")
     except Exception as e:  # keep the API up so /api/status can explain what went wrong
         DATA_ERROR = f"{type(e).__name__}: {e}"
@@ -79,12 +96,22 @@ start()
 
 
 def require_data():
+    if _stale and Session is not None:
+        with _reload_lock:
+            if _stale:
+                _load_data()
     if DATA is None:
         raise HTTPException(
             status_code=503,
             detail=f"Planning data could not be loaded ({DATA_ERROR}). Check the dataset path and restart the API.",
         )
     return DATA
+
+
+def data_and_version():
+    """The current dataset and its version, read together, for caching results computed from it."""
+    require_data()
+    return _snapshot[0]
 
 
 PLANNERS = ("dispatcher", "farm_manager", "hub_operator")
@@ -117,14 +144,31 @@ class Login(BaseModel):
     password: str = Field(min_length=1, max_length=200)
 
 
+# Slow down password guessing: after LOGIN_MAX_FAILS wrong passwords for one email within
+# LOGIN_WINDOW_S seconds, that email can't sign in until the window has passed.
+LOGIN_MAX_FAILS = int(os.getenv("GREENLOGISTICS_LOGIN_MAX_FAILS", "8"))
+LOGIN_WINDOW_S = 15 * 60
+_failed_logins: dict = {}
+
+
 @app.post("/api/auth/login")
 def login(body: Login):
+    import time
     if Session is None:
         raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
+    key, now = body.email.strip().lower(), time.monotonic()
+    recent = [t for t in _failed_logins.get(key, []) if now - t < LOGIN_WINDOW_S]
+    if len(recent) >= LOGIN_MAX_FAILS:
+        wait = int(LOGIN_WINDOW_S - (now - recent[0])) // 60 + 1
+        raise HTTPException(status_code=429, detail=f"Too many wrong passwords for this email. Try again in {wait} minutes, or ask a dispatcher to reset it.")
     with Session() as session:
         result = auth.sign_in(session, body.email, body.password)
     if result is None:
+        _failed_logins[key] = recent + [now]
+        if len(_failed_logins) > 10000:
+            _failed_logins.clear()
         raise HTTPException(status_code=401, detail="That email and password don't match an account.")
+    _failed_logins.pop(key, None)
     token, user = result
     return {"token": token, "user": auth.public(user)}
 
@@ -169,22 +213,44 @@ def add_user(body: NewUser, user=Depends(allow("dispatcher"))):
 
 
 class UserUpdate(BaseModel):
-    active: bool
+    active: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=200)
 
 
 @app.patch("/api/users/{user_id}")
 def update_user(user_id: int, body: UserUpdate, user=Depends(allow("dispatcher"))):
-    if user_id == user.id and not body.active:
+    """Turn an account on or off, or set a new password for someone who forgot theirs."""
+    if user_id == user.id and body.active is False:
         raise HTTPException(status_code=422, detail="You can't turn off your own account.")
     with Session() as session:
         target = session.get(models.User, user_id)
         if target is None:
             raise HTTPException(status_code=404, detail="No such account.")
-        target.active = body.active
-        if not body.active:
+        if body.active is not None:
+            target.active = body.active
+        if body.password:
+            target.password_hash = auth.hash_password(body.password)
+        if body.active is False or body.password:
+            # Signed-in sessions end, so the old password (or a turned-off account) stops working everywhere
             session.query(models.AuthToken).filter(models.AuthToken.user_id == user_id).delete()
         session.commit()
         return auth.public(target)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+@app.post("/api/auth/password")
+def change_password(body: PasswordChange, user=Depends(current_user)):
+    with Session() as session:
+        me_ = session.get(models.User, user.id)
+        if not auth.verify_password(body.current_password, me_.password_hash):
+            raise HTTPException(status_code=422, detail="Your current password isn't right.")
+        me_.password_hash = auth.hash_password(body.new_password)
+        session.commit()
+    return {"message": "Password changed."}
 
 
 def get_scenario(scenario: str, **overrides):
@@ -199,8 +265,17 @@ def get_scenario(scenario: str, **overrides):
     return base.with_overrides(**overrides)
 
 
+def _demo_accounts_on() -> bool:
+    if Session is None or os.getenv("GREENLOGISTICS_DEMO_USERS", "1") == "0":
+        return False
+    with Session() as session:
+        return session.query(models.User).filter(models.User.email.like("%@demo.local"), models.User.active.is_(True)).count() > 0
+
+
 @app.get("/api/status")
 def get_status():
+    if DATA is not None:
+        require_data()
     lines = len(DATA.demand_lines()) if DATA is not None else 0
     return {
         "ready": DATA is not None,
@@ -210,6 +285,7 @@ def get_status():
         "order_lines": lines,
         "distances": geo.distance_source(),
         "solver": solver_name(),
+        "demo_accounts": _demo_accounts_on(),
     }
 
 
@@ -224,13 +300,37 @@ def get_catalog(user=Depends(current_user)):
     region = data.region_col
     return {
         "products": data.products.to_dict(orient="records"),
-        "customers": data.customers[["customer_id", "lat", "lon", region]]
-        .rename(columns={region: "state"}).to_dict(orient="records"),
+        "customers": [{**c, "customer_name": c.get("customer_name") or c["customer_id"]} for c in
+                      data.customers.reindex(columns=["customer_id", "customer_name", "lat", "lon", region])
+                      .rename(columns={region: "state"}).astype(object).where(lambda df: df.notna(), None)
+                      .to_dict(orient="records")],
         "regions": sorted(str(r) for r in data.customers[region].dropna().unique()),
         "farms": data.farms.to_dict(orient="records"),
         "vehicles": data.vehicles.to_dict(orient="records"),
         "hubs": [asdict(h) for h in candidate_hubs(data)],
     }
+
+
+# Plans depend only on the loaded data and the settings, and the data object is replaced after every
+# change, so results can be reused until then. One lock per key: a burst of identical requests
+# computes once instead of many times over.
+_plan_cache: dict = {}
+_plan_locks: dict = {}
+_plan_guard = threading.Lock()
+
+
+def _cached(key, compute):
+    if key in _plan_cache:
+        return _plan_cache[key]
+    with _plan_guard:
+        lock = _plan_locks.setdefault(key, threading.Lock())
+    with lock:
+        if key not in _plan_cache:
+            if len(_plan_cache) > 128:
+                _plan_cache.clear()
+                _plan_locks.clear()
+            _plan_cache[key] = compute()
+    return _plan_cache[key]
 
 
 @app.get("/api/plan")
@@ -247,11 +347,12 @@ def get_plan(
 ):
     """hubs: for Option C, a comma-separated list of hub ids to open; leave out to let the planner choose,
     or pass an empty string to open none."""
-    data = require_data()
+    data, version = data_and_version()
     sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult, fuel_price_rm=fuel_price_rm,
                       yield_shock=yield_shock, deliveries_per_week=deliveries_per_week)
+    key = ("plan", version, option.upper(), repr(sc), hubs)
     try:
-        return plan(data, option, sc, hub_ids=hubs.split(",") if hubs is not None else None)
+        return _cached(key, lambda: plan(data, option, sc, hub_ids=hubs.split(",") if hubs is not None else None))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
     except KeyError:
@@ -268,10 +369,10 @@ def get_compare(
     yield_shock: Optional[float] = None,
     deliveries_per_week: Optional[int] = Query(None, ge=1, le=14),
 ):
-    data = require_data()
+    data, version = data_and_version()
     sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult, fuel_price_rm=fuel_price_rm,
                       yield_shock=yield_shock, deliveries_per_week=deliveries_per_week)
-    return compare(data, sc)
+    return _cached(("compare", version, repr(sc)), lambda: compare(data, sc))
 
 
 SWEEPS = {
@@ -286,10 +387,10 @@ _sweep_cache: dict = {}
 @app.get("/api/sweep")
 def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0", user=Depends(allow(*PLANNERS))):
     """Cost, CO2 and trips for every option as one setting moves across its range."""
-    data = require_data()
+    data, version = data_and_version()
     if param not in SWEEPS:
         raise HTTPException(status_code=404, detail=f"Can't sweep {param}. Use one of {', '.join(SWEEPS)}.")
-    key = (id(data), param, scenario.upper())
+    key = (version, param, scenario.upper())
     if key not in _sweep_cache:
         points = []
         for v in SWEEPS[param]:
@@ -317,23 +418,25 @@ def get_orders(user=Depends(current_user)):
     """Buyers see their own orders; everyone else sees all of them."""
     require_data()
     with Session() as session:
-        q = session.query(models.Order, models.Customer.state).join(models.Customer)
+        q = (session.query(models.Order, models.Customer.state, models.Customer.customer_name, models.Product.sku_name)
+             .join(models.Customer).join(models.Product, models.Product.sku_id == models.Order.sku_id))
         if user.role == "buyer":
             q = q.filter(models.Order.customer_id == user.customer_id)
         rows = q.order_by(models.Order.id).all()
         return [{
-            "id": o.id, "customer_id": o.customer_id, "state": state, "sku_id": o.sku_id, "boxes": o.boxes,
+            "id": o.id, "customer_id": o.customer_id, "customer_name": cname or o.customer_id, "state": state,
+            "sku_id": o.sku_id, "sku_name": sname or o.sku_id, "boxes": o.boxes,
             "cold_storage_requested": int(o.cold_storage_requested), "max_lead_time_h": o.max_lead_time_h,
             "status": o.status, "source": o.source, "created_at": o.created_at.isoformat(),
-        } for o, state in rows]
+        } for o, state, cname, sname in rows]
 
 
 class NewOrder(BaseModel):
     customer_id: str = Field(min_length=1, max_length=40)
     sku_id: str = Field(min_length=1, max_length=40)
     boxes: int = Field(gt=0, le=100000)
-    lat: float = Field(ge=-90, le=90)
-    lon: float = Field(ge=-180, le=180)
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)  # only needed for a customer the system doesn't know yet
+    lon: Optional[float] = Field(default=None, ge=-180, le=180)
     state: str = Field(default="", max_length=60)
     cold: bool = False
     max_lead_time_h: float = Field(default=48, gt=0, le=720)
@@ -349,6 +452,11 @@ def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))
             if own is None:
                 raise HTTPException(status_code=422, detail="Your account isn't linked to a customer yet. Ask a dispatcher.")
             order = order.model_copy(update={"customer_id": own.customer_id, "lat": own.lat, "lon": own.lon, "state": own.state or ""})
+        known = session.get(models.Customer, order.customer_id.strip().upper())
+        if known is not None:
+            order = order.model_copy(update={"lat": known.lat, "lon": known.lon, "state": known.state or ""})
+        elif order.lat is None or order.lon is None:
+            raise HTTPException(status_code=422, detail=f"{order.customer_id} isn't a customer yet. Add them on the Customers page first.")
         try:
             saved = store.add_order(session, **order.model_dump())
         except DataError as e:
@@ -356,7 +464,7 @@ def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))
     reload_data()
     out = {"message": "Order saved. Plans now include it.", "id": saved.id}
     if user.role == "dispatcher":
-        out["order_lines"] = len(DATA.demand_lines())
+        out["order_lines"] = len(require_data().demand_lines())
     return out
 
 
@@ -476,6 +584,31 @@ def create_dispatch(body: DispatchIn, user=Depends(allow("dispatcher"))):
     return get_dispatch(plan_id, user)
 
 
+@app.get("/api/dispatch/preview")
+def preview_dispatch(scenario: str = "S0", user=Depends(allow("dispatcher"))):
+    """What each option would cost for the orders confirmed right now, so the dispatcher can pick."""
+    require_data()
+    with Session() as session:
+        if not session.query(models.Order).filter(models.Order.status == "CONFIRMED").first():
+            return {"orders": 0, "options": {}, "cheapest": None}
+        data = store.load_from_db(session, statuses=("CONFIRMED",))
+    c = compare(data, get_scenario(scenario, deliveries_per_week=1))
+    keep = ("cost_rm", "trucks", "km", "co2_kg", "on_time_pct", "unserved_boxes", "hubs_open")
+    return {"orders": len(data.demand), "cheapest": c["cheapest"],
+            "options": {o: {k: v.get(k) for k in keep} for o, v in c["options"].items()}}
+
+
+@app.get("/api/runs/open")
+def open_runs(user=Depends(allow(*PLANNERS))):
+    """Runs not finished yet from any plan, newest plan first, so nothing drops off the board."""
+    with Session() as session:
+        names = lifecycle.place_names(session)
+        trucks = {t.truck_id: t for t in session.query(models.Truck)}
+        runs = (session.query(models.DispatchRun).filter(models.DispatchRun.status != "COMPLETED")
+                .order_by(models.DispatchRun.plan_id.desc(), models.DispatchRun.id).all())
+        return [lifecycle.run_dict(r, trucks, names) for r in runs]
+
+
 @app.get("/api/dispatch/latest")
 def latest_dispatch(user=Depends(allow(*PLANNERS))):
     with Session() as session:
@@ -551,6 +684,150 @@ def deliver_stop(run_id: int, index: int, user=Depends(allow("dispatcher", "driv
     return out
 
 
+class CustomerIn(BaseModel):
+    customer_name: str = Field(min_length=1, max_length=120)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    state: str = Field(default="", max_length=60)
+    customer_id: Optional[str] = Field(default=None, max_length=40)
+
+
+class CustomerUpdate(BaseModel):
+    customer_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lon: Optional[float] = Field(default=None, ge=-180, le=180)
+    state: Optional[str] = Field(default=None, max_length=60)
+
+
+def customer_dict(c, open_orders=0):
+    return {"customer_id": c.customer_id, "customer_name": c.customer_name or c.customer_id, "lat": c.lat, "lon": c.lon,
+            "state": c.state, "open_orders": open_orders}
+
+
+@app.get("/api/customers")
+def list_customers(user=Depends(allow(*PLANNERS))):
+    from sqlalchemy import func
+    with Session() as session:
+        open_ = dict(session.query(models.Order.customer_id, func.count()).filter(
+            models.Order.status.in_(("PENDING", "CONFIRMED", "PLANNED", "DISPATCHED"))).group_by(models.Order.customer_id))
+        return [customer_dict(c, open_.get(c.customer_id, 0))
+                for c in session.query(models.Customer).order_by(models.Customer.customer_id)]
+
+
+@app.post("/api/customers")
+def add_customer(body: CustomerIn, user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        cid = (body.customer_id or "").strip().upper()
+        if not cid:
+            n = session.query(models.Customer).count() + 1
+            while session.get(models.Customer, f"C{n:03d}"):
+                n += 1
+            cid = f"C{n:03d}"
+        elif session.get(models.Customer, cid):
+            raise HTTPException(status_code=422, detail=f"There's already a customer {cid}.")
+        c = models.Customer(customer_id=cid, customer_name=body.customer_name.strip(), lat=body.lat, lon=body.lon,
+                            state=body.state.strip() or None)
+        session.add(c)
+        session.commit()
+        out = customer_dict(c)
+    reload_data()
+    return out
+
+
+@app.patch("/api/customers/{customer_id}")
+def update_customer(customer_id: str, body: CustomerUpdate, user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        c = session.get(models.Customer, customer_id.upper())
+        if c is None:
+            raise HTTPException(status_code=404, detail="No such customer.")
+        for k, v in body.model_dump(exclude_none=True).items():
+            setattr(c, k, v.strip() if isinstance(v, str) else v)
+        session.commit()
+        out = customer_dict(c)
+    reload_data()
+    return out
+
+
+def _own_site(user, farm_id: Optional[str], hub_id: Optional[str]):
+    """Farm managers and hub operators see their own site; dispatchers pick one."""
+    if user.role == "farm_manager":
+        return "farm", user.farm_id
+    if user.role == "hub_operator":
+        return "hub", user.hub_id
+    if farm_id:
+        return "farm", farm_id
+    if hub_id:
+        return "hub", hub_id
+    raise HTTPException(status_code=422, detail="Choose a farm or a hub.")
+
+
+@app.get("/api/site/today")
+def site_today(farm_id: Optional[str] = None, hub_id: Optional[str] = None,
+               user=Depends(allow("dispatcher", "farm_manager", "hub_operator"))):
+    """What a farm loads, or what a hub receives and sends out, on the latest dispatch plan."""
+    kind, site = _own_site(user, farm_id, hub_id)
+    if not site:
+        raise HTTPException(status_code=422, detail="Your account isn't linked to a farm or hub yet. Ask a dispatcher.")
+    with Session() as session:
+        names = lifecycle.place_names(session)
+        trucks = {t.truck_id: t for t in session.query(models.Truck)}
+        dp = session.query(models.DispatchPlan).order_by(models.DispatchPlan.id.desc()).first()
+        out = {"kind": kind, "id": site, "name": names.get(site, site), "plan": None, "loads": [], "inbound": [], "outbound": []}
+        if dp is None:
+            return out
+        out["plan"] = {"id": dp.id, "option": dp.option, "created_at": dp.created_at.isoformat()}
+        runs = session.query(models.DispatchRun).filter(models.DispatchRun.plan_id == dp.id).order_by(models.DispatchRun.id).all()
+        for r in runs:
+            d = lifecycle.run_dict(r, trucks, names)
+            if kind == "farm":
+                for i, p in enumerate(d["pickups"]):
+                    if p["farm_id"] == site:
+                        out["loads"].append({**d, "load": p, "pickup_order": i + 1, "pickup_count": len(d["pickups"])})
+            else:
+                if r.leg == "linehaul" and r.stops and r.stops[-1]["customer_id"] == site:
+                    out["inbound"].append(d)
+                if r.origin_id == site:
+                    out["outbound"].append(d)
+        return out
+
+
+@app.get("/api/farm/supply")
+def farm_supply(farm_id: Optional[str] = None, user=Depends(allow("dispatcher", "farm_manager"))):
+    kind, site = _own_site(user, farm_id, None)
+    with Session() as session:
+        names = lifecycle.place_names(session)
+        rows = session.query(models.FarmProduct).filter(models.FarmProduct.farm_id == site).order_by(models.FarmProduct.sku_id).all()
+        return {"farm_id": site, "name": names.get(site, site), "products": [
+            {"sku_id": r.sku_id, "sku_name": names.get(r.sku_id, r.sku_id), "daily_capacity_boxes": r.daily_capacity_boxes}
+            for r in rows]}
+
+
+class SupplyChange(BaseModel):
+    sku_id: str = Field(min_length=1, max_length=40)
+    daily_capacity_boxes: float = Field(ge=0, le=1_000_000)
+    farm_id: Optional[str] = None
+
+
+@app.patch("/api/farm/supply")
+def change_supply(body: SupplyChange, user=Depends(allow("dispatcher", "farm_manager"))):
+    """A farm says how many boxes of a product it can send this period. 0 means none."""
+    kind, site = _own_site(user, body.farm_id, None)
+    with Session() as session:
+        if session.get(models.Farm, site) is None:
+            raise HTTPException(status_code=404, detail="No such farm.")
+        if session.get(models.Product, body.sku_id.upper()) is None:
+            raise HTTPException(status_code=404, detail="No such product.")
+        row = session.query(models.FarmProduct).filter_by(farm_id=site, sku_id=body.sku_id.upper()).first()
+        if row is None:
+            row = models.FarmProduct(farm_id=site, sku_id=body.sku_id.upper(), daily_capacity_boxes=body.daily_capacity_boxes)
+            session.add(row)
+        else:
+            row.daily_capacity_boxes = body.daily_capacity_boxes
+        session.commit()
+    reload_data()
+    return farm_supply(site if user.role == "dispatcher" else None, user)
+
+
 @app.post("/api/import")
 async def import_workbook(file: UploadFile = File(...), user=Depends(allow("dispatcher"))):
     """Replace the planning data with an uploaded competition workbook (.xlsx). Orders typed into the app are kept."""
@@ -590,7 +867,7 @@ def import_sample(user=Depends(allow("dispatcher"))):
 
 
 @app.get("/api/imports")
-def get_imports(user=Depends(current_user)):
+def get_imports(user=Depends(allow("dispatcher"))):
     if Session is None:
         return []
     with Session() as session:

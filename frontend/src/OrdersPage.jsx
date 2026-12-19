@@ -1,80 +1,94 @@
-import { useState } from 'react'
-import { Plus, PackageSearch } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Plus, PackageSearch, Search } from 'lucide-react'
 import { apiFetch, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner } from './ui'
 import { orderStatus } from './theme'
 import ImportCard from './ImportCard'
 import { can, useAuth } from './auth'
 
-const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lead_time_h: '48', lat: '', lon: '', state: '' }
+const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lead_time_h: '48' }
+
+// Filter tabs: what a dispatcher usually looks for, in the order the work happens
+const views = [
+  ['open', 'Open', s => ['PENDING', 'CONFIRMED', 'PLANNED', 'DISPATCHED', 'UNSERVED'].includes(s)],
+  ['PENDING', 'Waiting to confirm', s => s === 'PENDING'],
+  ['CONFIRMED', 'Confirmed', s => s === 'CONFIRMED'],
+  ['moving', 'Planned or on the road', s => s === 'PLANNED' || s === 'DISPATCHED'],
+  ['UNSERVED', 'No supply', s => s === 'UNSERVED'],
+  ['done', 'Delivered or cancelled', s => s === 'DELIVERED' || s === 'CANCELLED'],
+  ['all', 'All', () => true],
+]
 
 function OrdersPage() {
   const { user } = useAuth()
   const buyer = user.role === 'buyer'
+  const manager = can.manage(user)
   const catalog = useApi('/api/catalog')
   const orders = useApi('/api/orders')
   const [form, setForm] = useState(emptyForm)
   const [status, setStatus] = useState(null) // { ok, text }
   const [sending, setSending] = useState(false)
+  const [view, setView] = useState('open')
+  const [query, setQuery] = useState('')
+  const [rowBusy, setRowBusy] = useState(null)
 
   const products = catalog.data?.products || []
   const customers = catalog.data?.customers || []
-  const regions = catalog.data?.regions || []
-  const productName = Object.fromEntries(products.map(p => [p.sku_id, p.sku_name || p.sku_id]))
+  const product = products.find(p => p.sku_id === form.sku_id)
+  const mustBeCold = Boolean(Number(product?.cold_required))
   const set = (key) => (e) => setForm({ ...form, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
+  const list = useMemo(() => orders.data || orders.previous || [], [orders.data, orders.previous])
 
-  // Picking a known customer fills in their location.
-  const pickCustomer = (e) => {
-    const id = e.target.value.toUpperCase()
-    const known = customers.find(c => c.customer_id === id)
-    setForm(known
-      ? { ...form, customer_id: id, lat: String(known.lat), lon: String(known.lon), state: known.state }
-      : { ...form, customer_id: e.target.value })
-  }
+  const shown = useMemo(() => {
+    const keep = views.find(v => v[0] === view)[2]
+    const q = query.trim().toLowerCase()
+    return list.filter(o => keep(o.status) && (!q || [o.customer_name, o.customer_id, o.sku_name, o.state]
+      .some(x => String(x || '').toLowerCase().includes(q))))
+  }, [list, view, query])
+  const countFor = (key) => list.filter(o => views.find(v => v[0] === key)[2](o.status)).length
 
-  const pickProduct = (e) => {
-    const p = products.find(x => x.sku_id === e.target.value)
-    setForm({ ...form, sku_id: e.target.value, cold: p ? Boolean(Number(p.cold_required)) || form.cold : form.cold })
-  }
-
-  const [rowBusy, setRowBusy] = useState(null)
   const act = async (path, body, key) => {
     setRowBusy(key)
     setStatus(null)
     try {
       const res = await apiFetch(path, { method: body ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
       if (res.message) setStatus({ ok: true, text: res.message })
-      orders.reload()
+      orders.refresh()
     } catch (err) {
       setStatus({ ok: false, text: err.message })
     } finally {
       setRowBusy(null)
     }
   }
-  const pendingCount = orders.data?.filter(o => o.status === 'PENDING').length || 0
+  const cancel = (o) => {
+    if (window.confirm(`Cancel ${o.boxes} boxes of ${o.sku_name} for ${o.customer_name}? It leaves every plan.`)) {
+      act(`/api/orders/${o.id}`, { status: 'CANCELLED' }, o.id)
+    }
+  }
+  const pendingCount = countFor('PENDING')
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setSending(true)
     setStatus(null)
     try {
-      const data = await apiFetch('/api/orders/new', {
+      await apiFetch('/api/orders/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          customer_id: buyer ? user.customer_id : form.customer_id.trim(),
+          customer_id: buyer ? user.customer_id : form.customer_id,
           sku_id: form.sku_id,
           boxes: parseInt(form.boxes, 10),
-          cold: form.cold,
+          cold: form.cold || mustBeCold,
           max_lead_time_h: parseFloat(form.max_lead_time_h),
-          lat: buyer ? 0 : parseFloat(form.lat),
-          lon: buyer ? 0 : parseFloat(form.lon),
-          state: form.state,
         }),
       })
-      setStatus({ ok: true, text: buyer ? 'Order saved. It goes into the next delivery plan.' : `Order saved for ${form.customer_id.toUpperCase()}. Plans now include it (${data.order_lines} order lines).` })
-      setForm(emptyForm)
-      orders.reload()
+      const who = buyer ? '' : ` for ${customers.find(c => c.customer_id === form.customer_id)?.customer_name || form.customer_id}`
+      setStatus({ ok: true, text: `Order added${who}: ${form.boxes} boxes of ${product?.sku_name || form.sku_id}.${manager ? ' Confirm it to put it on a truck plan.' : ' The dispatcher confirms it before it goes on a truck.'}` })
+      setForm({ ...emptyForm, customer_id: form.customer_id })
+      setView(buyer ? 'open' : 'PENDING')
+      orders.refresh()
     } catch (err) {
       setStatus({ ok: false, text: err.message })
     } finally {
@@ -82,100 +96,110 @@ function OrdersPage() {
     }
   }
 
+  const myName = buyer ? (customers.find(c => c.customer_id === user.customer_id)?.customer_name || user.customer_id) : ''
+
   return (
     <Page icon={<PackageSearch size={22} />} title={buyer ? 'My orders' : 'Orders'}
       intro={buyer
-        ? `Orders for ${user.customer_id}. A new order goes into the next delivery plan.`
-        : 'Every order line the planner is working with. A new order goes into the dispatch plan and the what-if results straight away.'}>
+        ? `Orders for ${myName}. New orders are confirmed by the dispatcher and go on the next delivery plan.`
+        : 'Every order the planner is working with. New orders wait for you to confirm them; only confirmed orders go on a truck plan.'}>
       {catalog.error && <ErrorBox title="Products and customers didn't load" message={catalog.error} onRetry={catalog.reload} />}
-      {can.manage(user) && <ImportCard onImported={() => { catalog.reload(); orders.reload() }} />}
       {can.order(user) && <Card title="Add an order">
         <form onSubmit={handleSubmit} className="form-grid">
           {!buyer && <div className="field">
             <label htmlFor="o-cust">Customer</label>
-            <input id="o-cust" className="input" required list="known-customers" placeholder="C001 or a new ID" value={form.customer_id} onChange={pickCustomer} />
-            <datalist id="known-customers">
-              {customers.map(c => <option key={c.customer_id} value={c.customer_id}>{c.state}</option>)}
-            </datalist>
+            <select id="o-cust" className="input" required value={form.customer_id} onChange={set('customer_id')}>
+              <option value="">Choose a customer</option>
+              {customers.map(c => <option key={c.customer_id} value={c.customer_id}>{c.customer_name}{c.state ? `, ${c.state}` : ''}</option>)}
+            </select>
+            {manager && <span className="small muted">Not listed? <Link to="/customers">Add a customer</Link>.</span>}
           </div>}
           <div className="field">
             <label htmlFor="o-sku">Product</label>
-            <select id="o-sku" className="input" required value={form.sku_id} onChange={pickProduct}>
+            <select id="o-sku" className="input" required value={form.sku_id} onChange={set('sku_id')}>
               <option value="">Choose a product</option>
               {products.map(p => <option key={p.sku_id} value={p.sku_id}>{p.sku_name || p.sku_id}</option>)}
             </select>
           </div>
           <div className="field">
             <label htmlFor="o-boxes">Boxes</label>
-            <input id="o-boxes" className="input" required type="number" min="1" inputMode="numeric" placeholder="40" value={form.boxes} onChange={set('boxes')} />
+            <input id="o-boxes" className="input" required type="number" min="1" max="100000" step="1" inputMode="numeric" placeholder="40" value={form.boxes} onChange={set('boxes')} />
           </div>
           <div className="field">
             <label htmlFor="o-lead">Deliver within (hours)</label>
-            <input id="o-lead" className="input" required type="number" min="1" inputMode="numeric" value={form.max_lead_time_h} onChange={set('max_lead_time_h')} />
+            <input id="o-lead" className="input" required type="number" min="1" max="720" inputMode="numeric" value={form.max_lead_time_h} onChange={set('max_lead_time_h')} />
           </div>
-          {!buyer && <>
-          <div className="field">
-            <label htmlFor="o-lat">Latitude</label>
-            <input id="o-lat" className="input" required type="number" step="any" inputMode="decimal" value={form.lat} onChange={set('lat')} />
-          </div>
-          <div className="field">
-            <label htmlFor="o-lon">Longitude</label>
-            <input id="o-lon" className="input" required type="number" step="any" inputMode="decimal" value={form.lon} onChange={set('lon')} />
-          </div>
-          <div className="field">
-            <label htmlFor="o-state">Region</label>
-            <input id="o-state" className="input" list="known-regions" value={form.state} onChange={set('state')} />
-            <datalist id="known-regions">{regions.map(r => <option key={r} value={r} />)}</datalist>
-          </div>
-          </>}
           <div className="field">
             <span className="field-label">Cold chain</span>
-            <label className="check"><input type="checkbox" checked={form.cold} onChange={set('cold')} /> Keep refrigerated</label>
+            <label className="check">
+              <input type="checkbox" checked={form.cold || mustBeCold} disabled={mustBeCold} onChange={set('cold')} /> Deliver refrigerated
+            </label>
+            {mustBeCold && <span className="small muted">{product.sku_name} always travels cold.</span>}
           </div>
           <div className="form-actions">
             <button type="submit" className="btn" disabled={sending} aria-busy={sending}>
               {sending ? <Spinner /> : <Plus size={17} aria-hidden="true" />} {sending ? 'Adding order…' : 'Add order'}
             </button>
-            {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`}>{status.text}</div>}
           </div>
         </form>
       </Card>}
+      {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ marginBottom: 16 }}>{status.text}</div>}
 
-      {can.manage(user) && pendingCount > 0 && (
+      {manager && pendingCount > 0 && (
         <div className="notice is-warn" style={{ marginBottom: 16, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <span>{pendingCount} orders are waiting to be confirmed. Only confirmed orders go on today's truck plan.</span>
+          <span>{pendingCount} {pendingCount === 1 ? 'order is' : 'orders are'} waiting to be confirmed. Only confirmed orders go on today's truck plan.</span>
           <button type="button" className="btn" disabled={rowBusy === 'all'} aria-busy={rowBusy === 'all'} onClick={() => act('/api/orders/confirm-pending', null, 'all')}>
-            {rowBusy === 'all' && <Spinner />} Confirm all
+            {rowBusy === 'all' && <Spinner />} Confirm all {pendingCount}
           </button>
         </div>
       )}
-      <Card flush title="Order lines" aside={orders.data ? `${orders.data.length} lines` : null}>
+      <Card flush title="Order lines" aside={`${shown.length} of ${list.length}`}>
+        <div className="table-tools">
+          <div className="chips" role="group" aria-label="Show orders">
+            {views.map(([key, label]) => (
+              <button key={key} type="button" className="chip" aria-pressed={view === key} onClick={() => setView(key)}>
+                {label} <span className="chip-count">{countFor(key)}</span>
+              </button>
+            ))}
+          </div>
+          <label className="search">
+            <Search size={16} aria-hidden="true" />
+            <span className="sr-only">Search orders</span>
+            <input type="search" className="input" placeholder={buyer ? 'Search products' : 'Search customer, product or region'} value={query} onChange={e => setQuery(e.target.value)} />
+          </label>
+        </div>
         {orders.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={orders.error} onRetry={orders.reload} /></div> : (
           <div className="table-wrap" style={{ maxHeight: 560 }}>
             <table className="table">
               <thead>
-                <tr><th>Customer</th><th>Region</th><th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th><th>Added</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr>
+                <tr>{!buyer && <th>Customer</th>}<th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th><th>Added</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
-                {orders.loading && [0, 1, 2, 3].map(i => (
-                  <tr key={i}><td colSpan={9}><div className="skeleton" style={{ height: 18 }} /></td></tr>
+                {!orders.data && !orders.previous && [0, 1, 2, 3].map(i => (
+                  <tr key={i}><td colSpan={8}><div className="skeleton" style={{ height: 18 }} /></td></tr>
                 ))}
-                {orders.data?.map(o => (
+                {(orders.data || orders.previous) && shown.length === 0 && (
+                  <tr><td colSpan={8} className="muted" style={{ padding: 22 }}>
+                    {list.length === 0 ? (buyer ? 'No orders yet. Add your first one above.' : 'No orders yet. Add one above or upload the workbook.') : 'No orders match. Try another tab or clear the search.'}
+                  </td></tr>
+                )}
+                {shown.map(o => (
                   <tr key={o.id}>
-                    <td><strong>{o.customer_id}</strong></td>
-                    <td>{o.state}</td>
-                    <td>{productName[o.sku_id] || o.sku_id}</td>
+                    {!buyer && <td><strong>{o.customer_name}</strong><div className="small muted">{o.state}</div></td>}
+                    <td>{o.sku_name}</td>
                     <td className="num">{o.boxes}</td>
-                    <td>{o.cold_storage_requested ? <span className="pill is-cold">Requested</span> : <span className="muted">No</span>}</td>
+                    <td>{o.cold_storage_requested ? <span className="pill is-cold">Refrigerated</span> : <span className="muted">No</span>}</td>
                     <td className="num">{o.max_lead_time_h} h</td>
                     <td>{o.source === 'manual' ? <span className="pill is-ok">In the app</span> : <span className="muted">Workbook</span>}</td>
                     <td><span className={`pill ${orderStatus[o.status]?.[1] || 'is-amb'}`}>{orderStatus[o.status]?.[0] || o.status}</span></td>
                     <td className="row-actions">
-                      {can.manage(user) && ['PENDING', 'UNSERVED'].includes(o.status) && (
-                        <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => act(`/api/orders/${o.id}`, { status: 'CONFIRMED' }, o.id)}>Confirm</button>
+                      {manager && ['PENDING', 'UNSERVED', 'CANCELLED'].includes(o.status) && (
+                        <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => act(`/api/orders/${o.id}`, { status: 'CONFIRMED' }, o.id)}>
+                          {o.status === 'CANCELLED' ? 'Reopen' : 'Confirm'}
+                        </button>
                       )}
-                      {((can.manage(user) && ['PENDING', 'CONFIRMED', 'UNSERVED', 'PLANNED'].includes(o.status)) || (buyer && o.status === 'PENDING')) && (
-                        <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => act(`/api/orders/${o.id}`, { status: 'CANCELLED' }, o.id)}>Cancel</button>
+                      {((manager && ['PENDING', 'CONFIRMED', 'UNSERVED', 'PLANNED'].includes(o.status)) || (buyer && o.status === 'PENDING')) && (
+                        <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => cancel(o)}>Cancel</button>
                       )}
                     </td>
                   </tr>
@@ -185,6 +209,7 @@ function OrdersPage() {
           </div>
         )}
       </Card>
+      {manager && <ImportCard onImported={() => { catalog.reload(); orders.reload() }} />}
     </Page>
   )
 }

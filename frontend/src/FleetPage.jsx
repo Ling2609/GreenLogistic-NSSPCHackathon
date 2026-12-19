@@ -113,7 +113,7 @@ function FleetPage() {
               <tr>
                 <th>Vehicle</th><th>Cold chain</th><th className="num">Capacity</th><th className="num">Speed</th>
                 <th className="num">Diesel</th><th className="num">Per trip</th><th className="num">Maintenance</th>
-                {options.map(([o]) => <th key={o} className="num" style={{ color: optionColors[o] }}>{optionNames[o]} trips</th>)}
+                {options.map(([o]) => <th key={o} className="num"><i className="dot" style={{ background: optionColors[o], marginRight: 6 }} aria-hidden="true" />{optionNames[o]} trips</th>)}
               </tr>
             </thead>
             <tbody>

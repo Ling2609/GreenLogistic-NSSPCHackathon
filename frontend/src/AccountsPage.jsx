@@ -19,7 +19,7 @@ export default function AccountsPage() {
   const choices = link && catalog.data ? {
     farm_id: catalog.data.farms.map(f => [f.farm_id, f.farm_name || f.farm_id]),
     hub_id: catalog.data.hubs.map(h => [h.hub_id, h.hub_name]),
-    customer_id: catalog.data.customers.map(c => [c.customer_id, `${c.customer_id} (${c.state})`]),
+    customer_id: catalog.data.customers.map(c => [c.customer_id, `${c.customer_name}${c.state ? `, ${c.state}` : ''}`]),
   }[link[0]] : []
 
   const submit = async (e) => {
@@ -40,7 +40,26 @@ export default function AccountsPage() {
     }
   }
 
+  const names = catalog.data ? Object.fromEntries([
+    ...catalog.data.farms.map(f => [f.farm_id, f.farm_name || f.farm_id]),
+    ...catalog.data.hubs.map(h => [h.hub_id, h.hub_name]),
+    ...catalog.data.customers.map(c => [c.customer_id, c.customer_name]),
+  ]) : {}
+
+  const resetPassword = async (u) => {
+    const pw = window.prompt(`New password for ${u.name} (at least 8 characters). They'll be signed out everywhere and use this next time.`)
+    if (pw === null) return
+    if (pw.length < 8) { setStatus({ ok: false, text: 'Passwords need at least 8 characters. Nothing changed.' }); return }
+    try {
+      await apiFetch(`/api/users/${u.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) })
+      setStatus({ ok: true, text: `New password set for ${u.email}. Share it with them directly.` })
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
+    }
+  }
+
   const toggle = async (u) => {
+    if (u.active && !window.confirm(`Turn off ${u.name}'s account? They're signed out and can't sign in until you turn it back on.`)) return
     try {
       await apiFetch(`/api/users/${u.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ active: !u.active }) })
       users.reload()
@@ -51,7 +70,7 @@ export default function AccountsPage() {
 
   return (
     <Page icon={<Users size={22} />} title="Accounts"
-      intro="Who can sign in and what they see. Farm managers and hub operators can view plans; buyers see and place their own orders; dispatchers run everything.">
+      intro="Who can sign in and what they see. Dispatchers run everything; farm managers see what to load and set their supply; hub operators see trucks in and out; buyers place their own orders; drivers see their runs.">
       <Card title="Add an account">
         <form className="form-grid" onSubmit={submit}>
           <div className="field"><label htmlFor="u-name">Name</label><input id="u-name" className="input" required value={form.name} onChange={set('name')} /></div>
@@ -78,7 +97,7 @@ export default function AccountsPage() {
           </div>
         </form>
       </Card>
-      <Card flush title="Accounts" aside={users.data ? `${users.data.length} accounts` : null}>
+      <Card flush title="Everyone who can sign in" aside={users.data ? `${users.data.length} accounts` : null}>
         {users.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={users.error} onRetry={users.reload} /></div> : (
           <div className="table-wrap">
             <table className="table">
@@ -89,9 +108,12 @@ export default function AccountsPage() {
                     <td><strong>{u.name}</strong></td>
                     <td>{u.email}</td>
                     <td>{roleNames[u.role]}</td>
-                    <td>{u.farm_id || u.hub_id || u.customer_id || <span className="muted">None</span>}</td>
+                    <td>{(u.farm_id || u.hub_id || u.customer_id) ? (names[u.farm_id || u.hub_id || u.customer_id] || u.farm_id || u.hub_id || u.customer_id) : <span className="muted">None</span>}</td>
                     <td><span className={`pill ${u.active ? 'is-ok' : 'is-bad'}`}>{u.active ? 'Active' : 'Turned off'}</span></td>
-                    <td>{u.id !== me.id && <button type="button" className="btn btn-quiet" style={{ minHeight: 34 }} onClick={() => toggle(u)}>{u.active ? 'Turn off' : 'Turn on'}</button>}</td>
+                    <td className="row-actions">
+                      <button type="button" className="btn btn-quiet btn-sm" onClick={() => resetPassword(u)}>Reset password</button>
+                      {u.id !== me.id && <button type="button" className="btn btn-quiet btn-sm" onClick={() => toggle(u)}>{u.active ? 'Turn off' : 'Turn on'}</button>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
