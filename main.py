@@ -48,14 +48,19 @@ Session = None
 
 
 DATA_VERSION = 0  # goes up on every reload, so cached plans for older data are never reused
-_stale = False  # the database changed since DATA was loaded
+# Database changes and loads are counted. A load records the change count it started from, so a
+# change made while a load is running is never lost, and a request arriving mid-load waits for it
+# instead of reading the old dataset (a boolean flag cleared at the start of a load allowed both).
+_db_changes = 0
+_loaded_changes = 0
+_changes_lock = threading.Lock()
 _reload_lock = threading.Lock()
 _snapshot = [(None, 0)]
 
 
 def _load_data():
-    global DATA, DATA_ERROR, DATA_VERSION, _stale
-    _stale = False
+    global DATA, DATA_ERROR, DATA_VERSION, _loaded_changes
+    seen = _db_changes
     with Session() as session:
         fresh = store.load_from_db(session)
     geo.prefetch(geo.dataset_points(fresh))  # road distances from OSRM when GREENLOGISTICS_OSRM_URL is set
@@ -63,13 +68,19 @@ def _load_data():
     DATA = fresh
     _snapshot[0] = (fresh, DATA_VERSION)  # one assignment, so readers never see a mismatched pair
     DATA_ERROR = None
+    _loaded_changes = seen
+
+
+def _stale():
+    return _loaded_changes != _db_changes
 
 
 def reload_data():
     """Call after any change to the database. The planner's dataset is rebuilt the next time someone
     needs it, so a burst of new orders costs one rebuild, not one each."""
-    global _stale
-    _stale = True
+    global _db_changes
+    with _changes_lock:
+        _db_changes += 1
 
 
 def start():
@@ -96,9 +107,9 @@ start()
 
 
 def require_data():
-    if _stale and Session is not None:
+    if _stale() and Session is not None:
         with _reload_lock:
-            if _stale:
+            if _stale():
                 _load_data()
     if DATA is None:
         raise HTTPException(

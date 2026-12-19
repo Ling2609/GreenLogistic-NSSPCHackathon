@@ -54,3 +54,53 @@ def test_repeat_plans_come_from_the_cache_until_data_changes(client):
     assert plan["summary"]["boxes"] > 0  # recomputed with the new order, not served stale
     lines = client.get("/api/status").json()["order_lines"]
     assert lines >= 1
+
+
+def test_a_request_arriving_while_data_reloads_waits_for_the_fresh_data(client, monkeypatch):
+    """Regression: a reload cleared the 'stale' flag when it started, so a request arriving mid-reload
+    skipped the wait and served the old dataset (a new customer missing from the order form)."""
+    import threading
+    import main
+
+    real = main.store.load_from_db
+    started, release = threading.Event(), threading.Event()
+
+    def slow_load(session, *a, **k):
+        started.set()
+        release.wait(5)
+        return real(session, *a, **k)
+
+    old = main.require_data()
+    monkeypatch.setattr(main.store, "load_from_db", slow_load)
+    main.reload_data()
+    loader = threading.Thread(target=main.require_data)
+    loader.start()
+    assert started.wait(5)
+    result = {}
+    reader = threading.Thread(target=lambda: result.setdefault("data", main.require_data()))
+    reader.start()
+    reader.join(0.3)
+    assert reader.is_alive(), "the reader must wait for the reload in progress, not return old data"
+    release.set()
+    loader.join(5)
+    reader.join(5)
+    assert result["data"] is not old
+
+
+def test_a_change_made_during_a_reload_is_not_lost(client, monkeypatch):
+    import main
+
+    real = main.store.load_from_db
+    calls = []
+
+    def load_with_a_write_in_the_middle(session, *a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            main.reload_data()  # someone saves while this load is reading
+        return real(session, *a, **k)
+
+    monkeypatch.setattr(main.store, "load_from_db", load_with_a_write_in_the_middle)
+    main.reload_data()
+    main.require_data()
+    main.require_data()
+    assert len(calls) == 2, "the change made mid-load triggers one more reload"
