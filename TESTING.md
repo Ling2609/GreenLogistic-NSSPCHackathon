@@ -21,7 +21,7 @@ Every kind of test the project has, how to run it, and the latest results.
 
 | Kind | Result |
 | --- | --- |
-| Unit, integration, security, performance | 78 passed |
+| Unit, integration, security, performance | 80 passed |
 | Browser: system, responsive, accessibility | 24 passed |
 | Lint and build | Clean |
 | Load: 20 people at once for 30 s, about 23 requests a second | 0 errors in 701 requests. p95 under 1.9 s for every request type, including Option C hub plans. |
@@ -35,4 +35,5 @@ Every kind of test the project has, how to run it, and the latest results.
 | Accessibility | Two headings called "Accounts" on one page | The list is now "Everyone who can sign in" |
 | Performance | A plan was never served from the cache on the first repeat, because the version was read before a pending reload | Data and version are read together after the reload |
 | Load | Every new order rebuilt the whole planning dataset at once, so a burst of orders slowed everyone down | The rebuild waits until the next request that needs it, so a burst costs one rebuild |
+| CI (end-to-end) | A request arriving while the data was reloading got the old data, so a customer just added was sometimes missing from the order form (failed about one run in two) | Reloads are counted; a request waits for a reload in progress, and a change made during a reload triggers one more. Two regression tests |
 | End-to-end | After a driver's last stop, the run correctly moved to the completed list; the test assumed it stayed | Test fixed to expect it |
