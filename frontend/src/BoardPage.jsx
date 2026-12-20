@@ -13,7 +13,7 @@ const json = (body) => ({ headers: { 'Content-Type': 'application/json' }, body:
 function Step({ n, title, state, children }) {
   return (
     <li className={`step is-${state}`}>
-      <span className="step-n" aria-hidden="true">{state === 'done' ? '✓' : n}</span>
+      <span className="step-n" aria-hidden="true" key={state === 'done' ? 'done' : 'n'}>{state === 'done' ? '✓' : n}</span>
       <div className="step-body">
         <h3>{title}</h3>
         {children}

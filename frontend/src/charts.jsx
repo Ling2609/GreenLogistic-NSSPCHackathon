@@ -96,10 +96,10 @@ export function LineChart({ title, series, xValues, xFmt = String, yFmt = compac
             {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={PAD.top + ih} className="chart-crosshair" />}
             {series.map(s => (
               <g key={s.id}>
-                <polyline fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" strokeDasharray={s.dash}
+                <polyline className={s.dash ? 'chart-line-fade' : 'chart-line-draw'} pathLength={s.dash ? undefined : 1} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" strokeDasharray={s.dash}
                   points={s.values.map((v, i) => `${x(i)},${y(v)}`).join(' ')} />
                 {s.values.map((v, i) => (
-                  <circle key={i} cx={x(i)} cy={y(v)} r={hover === i ? 5 : 3.5} fill={s.color} stroke="var(--surface)" strokeWidth="2" />
+                  <circle key={i} className="chart-dot" style={{ '--i': i }} cx={x(i)} cy={y(v)} r={hover === i ? 5 : 3.5} fill={s.color} stroke="var(--surface)" strokeWidth="2" />
                 ))}
               </g>
             ))}
@@ -161,7 +161,7 @@ export function GroupedBarChart({ title, series, groups, yFmt = compact, tipFmt 
                     const bx = gx + si * (bar + 2)
                     const r = Math.min(4, h, bar / 2)
                     return (
-                      <path key={s.id} fill={s.color}
+                      <path key={s.id} fill={s.color} className="chart-bar" style={{ '--i': gi, transformOrigin: `0 ${pad.top + ih}px` }}
                         d={`M${bx},${pad.top + ih} V${pad.top + ih - h + r} Q${bx},${pad.top + ih - h} ${bx + r},${pad.top + ih - h} H${bx + bar - r} Q${bx + bar},${pad.top + ih - h} ${bx + bar},${pad.top + ih - h + r} V${pad.top + ih} Z`} />
                     )
                   })}

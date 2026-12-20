@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { MapContainer, TileLayer, CircleMarker, Polyline, Tooltip } from 'react-leaflet'
+import { DrivingTruck } from './motion'
 import 'leaflet/dist/leaflet.css'
 import { useApi } from './api'
 import { Stat, ErrorBox, Spinner } from './ui'
@@ -163,6 +164,13 @@ function LiveMapDashboard() {
                 <Tooltip><strong>{f.farm_name}</strong><br />{f.farm_id}</Tooltip>
               </CircleMarker>
             ))}
+            {(() => {
+              const i = data?.runs.findIndex(r => r.run_id === selectedRun) ?? -1
+              if (i < 0) return null
+              const r = data.runs[i]
+              const color = r.leg === 'linehaul' ? mapColors.hub : runPalette[i % runPalette.length]
+              return <DrivingTruck key={`${planKey}-${r.run_id}`} path={r.path} color={color} seconds={Math.min(5, Math.max(2.5, r.stops.length * 0.6))} />
+            })()}
           </MapContainer>
         </div>
 

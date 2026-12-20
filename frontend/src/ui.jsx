@@ -1,3 +1,5 @@
+import { CountUp } from './motion'
+
 // Small shared components so every page looks the same.
 
 export function Stat({ label, value, hint, tone, hero, span }) {
@@ -5,7 +7,7 @@ export function Stat({ label, value, hint, tone, hero, span }) {
   return (
     <div className={cls}>
       <div className="stat-label">{label}</div>
-      <div className="stat-value">{value}</div>
+      <div className="stat-value">{typeof value === 'string' || typeof value === 'number' ? <CountUp value={value} /> : value}</div>
       {hint && <div className="stat-hint">{hint}</div>}
     </div>
   )
