@@ -61,22 +61,29 @@ Everyone signs in. What each role sees:
 
 | Role | Can |
 | --- | --- |
-| Dispatcher | Everything: plans, what-if, fleet, orders, imports, accounts |
-| Farm manager, hub operator | View plans, what-if, fleet and orders |
+| Dispatcher | Everything: today's dispatch, orders, customers, fleet, imports, accounts, route map and what-if |
+| Farm manager | Their farm's loads and supply, plus the route map, what-if and orders (read only) |
+| Hub operator | Their hub's trucks in and out, plus the route map, what-if and orders (read only) |
 | Buyer | See and place orders for their own shop only |
-| Driver | Their runs (coming with the driver view) |
+| Driver | The runs on their truck |
 
-On a fresh database the API adds one demo account per role, all with the password `greenlogistics` (dispatcher@demo.local, farm@demo.local, hub@demo.local, buyer@demo.local, driver@demo.local). **Before real use**, set `GREENLOGISTICS_DEMO_USERS=0`, create your own dispatcher with `python -m db.users create --email you@coop.my --name "Your name" --role dispatcher`, and turn the demo accounts off on the Accounts page. Passwords are stored as scrypt hashes; sign-in tokens last 7 days and only their SHA-256 is stored.
+On a fresh database the API adds one demo account per role, all with the password `greenlogistics` (dispatcher@demo.local, farm@demo.local, hub@demo.local, buyer@demo.local, driver@demo.local). **Before real use**, set `GREENLOGISTICS_DEMO_USERS=0`, create your own dispatcher with `python -m db.users create --email you@coop.my --name "Your name" --role dispatcher`, and turn the demo accounts off on the Accounts page. Passwords are stored as scrypt hashes; sign-in tokens last 7 days and only their SHA-256 is stored. After 8 wrong passwords in 15 minutes an email is locked for the rest of that window (`GREENLOGISTICS_LOGIN_MAX_FAILS`). A password reset or a turned-off account signs that person out everywhere.
 
 ## Running a day
 
-1. Orders come in as **Waiting to confirm** (from the workbook, a buyer, or the dispatcher).
-2. The dispatcher confirms them on the Orders page (one by one or **Confirm all**).
-3. On **Today's dispatch**, pick an option and plan the confirmed orders. Each run gets an available truck of the right type from the Fleet page; orders move to **On a truck plan**, or **No supply** if no farm could cover them.
-4. **Send out** a run when it leaves (orders go **On the road**) and **Mark completed** when it's delivered (orders become **Delivered** once every run carrying them is done).
-5. Drivers work from **My runs** on their phone: start the run, open turn-by-turn directions to each stop, and tap **Delivered** at each customer. Orders become **Delivered** stop by stop, and the run completes itself after the last stop. The page refreshes every minute and whenever the phone comes back to the app.
+Each person signs in and lands on the screen for their job.
 
-Buyers can cancel their own orders until they're confirmed; the dispatcher can cancel any open order. Cancelled orders leave every plan and what-if.
+| Who | Home screen | What they do there |
+| --- | --- | --- |
+| Dispatcher | Today's dispatch | Three steps: **Confirm orders**, **Plan the trucks** (each option shows its cost for today's orders, the cheapest is picked for you), **Send trucks out**. Runs from earlier plans that aren't finished stay on the board. **Print run sheet** prints the plan. |
+| Farm manager | My farm | What to pack for each truck, product by product, and **What you can send**: set how many boxes of each product the farm can supply (0 when it's out). |
+| Hub operator | My hub | Trucks coming in from farms and trucks going out to customers, when the plan uses hubs. |
+| Buyer | My orders | Order for their own shop and cancel orders that aren't confirmed yet. |
+| Driver | My runs | Start a run, open directions to each stop, and tap **Delivered** at each customer. Orders become **Delivered** stop by stop, and the run completes itself after the last stop. |
+
+The dispatcher also keeps the **Customers** list (name, state and delivery point, picked on a map), takes orders for any customer, manages the **Fleet** and **Accounts** (including **Reset password** for someone who forgot theirs), and can compare options on the **Route map** and **What-if** pages. Everyone can change their own password under **My account**.
+
+Orders move from **Waiting to confirm** to **Confirmed**, **On a truck plan**, **On the road** and **Delivered**. An order no farm can supply shows as **No supply**: confirm it again once a farm has stock, or cancel it. A cancel made by mistake can be undone with **Reopen**.
 
 ## Road distances and routing
 
@@ -101,9 +108,12 @@ The API fetches one distance matrix for every farm, customer and hub when the da
 
 ```bash
 python -m pip install -r requirements-dev.txt
-python -m pytest
+python -m pytest                                   # unit, integration, security, performance
 cd frontend && npm run lint && npm run build
+npx playwright install chromium && npm run e2e     # browser: a whole day, phone and tablet, accessibility
 ```
+
+[TESTING.md](TESTING.md) lists every kind of test, how to run the load test, and the latest results. GitHub Actions runs all of them on every pull request.
 
 ## Layout
 
@@ -129,7 +139,13 @@ cd frontend && npm run lint && npm run build
 | `GET /api/compare/all` | Every preset scenario compared |
 | `GET /api/sweep?param=deliveries_per_week` | Every option re-planned across a range of one setting (`deliveries_per_week`, `demand_mult`, `fuel_price_rm`, `time_mult`), for the trend charts |
 | `GET /api/orders` | Order lines in use |
-| `POST /api/orders/new` | Save an order line (customer, product, boxes, location, cold chain, lead time) |
+| `POST /api/orders/new` | Save an order line (customer, product, boxes, cold chain, lead time). Coordinates are only needed for a customer the system doesn't know |
+| `GET/POST /api/customers`, `PATCH /api/customers/{id}` | Customer list with open orders; add or edit a customer (name, state, delivery point) |
+| `GET /api/dispatch/preview` | What each option would cost for the orders confirmed right now |
+| `GET /api/runs/open` | Unfinished runs from every plan |
+| `GET /api/site/today` | A farm's loads, or a hub's trucks in and out, on the latest plan |
+| `GET/PATCH /api/farm/supply` | A farm's boxes per product it can send |
+| `POST /api/auth/password` | Change your own password |
 | `POST /api/import` | Upload a workbook (.xlsx) to replace the planning data |
 | `POST /api/import/sample` | Go back to the sample data |
-| `GET /api/imports` | Import history |
+| `GET /api/imports` | Import history (dispatchers) |

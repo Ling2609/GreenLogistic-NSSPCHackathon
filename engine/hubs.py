@@ -238,6 +238,12 @@ def _plan_hubs_once(data, sc, allocations, hubs, option, keep_direct):
             stops.append({"customer_id": hub_id, "lat": h.lat, "lon": h.lon, "lines": lines})
             run = _build_run(data, sc, option, f"{option}{len(runs) + 1}", (first["farm_id"], first["lat"], first["lon"]),
                              h.hub_name, vtype, cold, stops, leg="linehaul")
+            per_farm: dict = defaultdict(lambda: defaultdict(int))
+            for p in pickups:
+                for a, take in p["items"]:
+                    per_farm[p["farm_id"]][a.sku_id] += take
+            run.pickups = [{"farm_id": f, "lines": [{"sku_id": k, "boxes": v} for k, v in sorted(skus.items())]}
+                           for f, skus in per_farm.items()]
             runs.append(run)
             for a in carried:
                 ready_h[id(a)] = max(ready_h.get(id(a), 0.0), run.stops[-1].arrival_h + h.dwell_h)

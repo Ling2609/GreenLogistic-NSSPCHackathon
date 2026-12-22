@@ -22,6 +22,7 @@ MANUAL = {
     "CONFIRMED": {"PENDING", "CANCELLED"},
     "UNSERVED": {"CONFIRMED", "CANCELLED"},
     "PLANNED": {"CANCELLED"},
+    "CANCELLED": {"CONFIRMED"},  # undo a cancel made by mistake
 }
 
 
@@ -81,7 +82,7 @@ def create_dispatch(session: Session, option: str, scenario_id: str, user_id: in
         session.add(m.DispatchRun(
             plan_id=dp.id, run_code=r["run_id"], leg=r["leg"], origin_id=r["farm_id"], destination=r["region"],
             vehicle_type_id=r["vehicle_type"], cold=r["cold"], boxes=r["boxes"], km=r["km"], hours=r["hours"],
-            cost_rm=r["cost_rm"], stops=stops, path=r["path"], truck_id=truck))
+            cost_rm=r["cost_rm"], stops=stops, path=r["path"], pickups=r.get("pickups") or [], truck_id=truck))
     for o in session.scalars(select(m.Order).where(m.Order.status == "CONFIRMED")):
         o.status = "PLANNED" if o.id in planned else "UNSERVED"
     session.commit()
@@ -145,6 +146,7 @@ def place_names(session: Session) -> dict:
     names.update({c.customer_id: c.customer_name or (f"{c.customer_id}, {c.state}" if c.state else c.customer_id)
                   for c in session.scalars(select(m.Customer))})
     names.update({p.sku_id: p.sku_name for p in session.scalars(select(m.Product))})
+    names.update({v.vehicle_type_id: v.vehicle_name for v in session.scalars(select(m.VehicleType))})
     return {k: v for k, v in names.items() if v}
 
 
@@ -159,5 +161,11 @@ def run_dict(r: m.DispatchRun, trucks: dict | None = None, names: dict | None = 
         "destination": r.destination, "vehicle_type_id": r.vehicle_type_id, "cold": r.cold, "boxes": r.boxes,
         "km": r.km, "hours": r.hours, "cost_rm": r.cost_rm, "stops": stops, "path": r.path,
         "origin_name": names.get(r.origin_id, r.origin_id),
+        "destination_name": names.get(r.destination, r.destination),
+        "vehicle_name": names.get(r.vehicle_type_id, r.vehicle_type_id),
+        "pickups": [{**p, "name": names.get(p["farm_id"], p["farm_id"]),
+                     "lines": [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in p.get("lines", [])]}
+                    for p in (r.pickups or [])],
+        "updated_at": r.updated_at.isoformat() if r.updated_at else None,
         "truck_id": r.truck_id, "driver_id": t.driver_id if t else None, "status": r.status,
     }

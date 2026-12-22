@@ -11,7 +11,7 @@
   --line-strong: #b9c4b2;
   --ink: #1f2a24;
   --ink-soft: #4f5d55;
-  --ink-faint: #75837a;
+  --ink-faint: #5f6d64;
   --leaf: #2f6b4f;
   --leaf-deep: #22513b;
   --leaf-wash: #e1ede4;
@@ -19,7 +19,7 @@
   --opt-b: #2e6fa7;
   --opt-c: #c08a1a;
   --cold: #3a8fb7;
-  --warn: #a8640b;
+  --warn: #935709;
   --warn-wash: #fbf0dc;
   --bad: #b03a2e;
   --bad-wash: #f8e4e1;
@@ -395,3 +395,72 @@ input[type='range']:disabled { cursor: not-allowed; opacity: 0.45; }
 @media (prefers-reduced-motion: reduce) {
   .driver-progress > div, .driver-stops li { transition: none; }
 }
+
+/* Filters above a table: status chips and a search box */
+.table-tools { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 0 22px 14px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-soft); font: 600 13px var(--font-body); cursor: pointer; transition: background 0.15s var(--ease), color 0.15s var(--ease), border-color 0.15s var(--ease); }
+.chip:hover { background: var(--surface-sunk); color: var(--ink); }
+.chip[aria-pressed='true'] { background: var(--leaf-wash); border-color: var(--leaf); color: var(--leaf-deep); }
+.chip-count { font-weight: 500; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+.chip[aria-pressed='true'] .chip-count { color: var(--leaf-deep); }
+.search { position: relative; display: flex; align-items: center; min-width: min(320px, 100%); }
+.search svg { position: absolute; left: 12px; color: var(--ink-faint); pointer-events: none; }
+.search .input { padding-left: 36px; width: 100%; }
+.stops-cell { max-width: 320px; }
+.input-num { width: 110px; text-align: right; }
+.plan-aside { display: inline-flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+/* Today's dispatch: the three steps */
+.steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.step { display: flex; gap: 12px; padding: 14px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--surface-sunk); }
+.step.is-now { background: var(--surface); border-color: var(--leaf); box-shadow: var(--shadow-1); }
+.step.is-done { opacity: 0.75; }
+.step-n { width: 28px; height: 28px; flex-shrink: 0; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; background: var(--surface); border: 1px solid var(--line-strong); color: var(--ink-soft); }
+.step.is-now .step-n { background: var(--leaf); border-color: var(--leaf); color: #fff; }
+.step.is-done .step-n { background: var(--leaf-wash); border-color: var(--leaf-wash); color: var(--leaf-deep); }
+.step-body { min-width: 0; display: grid; gap: 8px; align-content: start; }
+.step-body h3 { margin: 2px 0 0; font-size: 15.5px; }
+.step-body p { margin: 0; font-size: 14px; }
+.option-picks { display: grid; gap: 6px; }
+.option-pick { display: grid; gap: 2px; text-align: left; padding: 8px 12px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--surface); cursor: pointer; font: inherit; color: var(--ink); transition: border-color 0.15s var(--ease), background 0.15s var(--ease); }
+.option-pick:hover { background: var(--surface-sunk); }
+.option-pick[aria-checked='true'] { border-color: var(--leaf); background: var(--leaf-wash); box-shadow: inset 0 0 0 1px var(--leaf); }
+.option-pick-name { font-weight: 600; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+@media (max-width: 1180px) { .steps { grid-template-columns: 1fr; } }
+
+/* Customers: click-to-place map */
+.pick-map { margin-top: 14px; }
+.pick-map .leaflet-container { height: 300px; border-radius: var(--r-md); border: 1px solid var(--line); cursor: crosshair; }
+.pick-map p { margin: 6px 0 0; }
+
+/* My farm / My hub */
+.site-plan-line { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+.site-plan-line > span { margin-right: auto; }
+.site-stats { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.site-run-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+.site-run-head h3 { margin: 0; font-size: 16px; }
+.site-run-head p { margin: 4px 0 0; }
+.site-load { margin-top: 12px; }
+.site-section { margin: 22px 0 10px; font-size: 17px; }
+
+/* Phone: the bottom bar scrolls sideways when a role has many pages */
+@media (max-width: 720px) {
+  .nav { overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav-link { flex: 0 0 auto; min-width: 64px; }
+  .table-tools { padding: 0 14px 12px; }
+  .search { min-width: 100%; }
+}
+
+/* Printing a run sheet or a farm's load list: just the content, no app chrome */
+@media print {
+  .sidebar, .no-print, .page-head-icon, .table-tools { display: none !important; }
+  .shell, .main { display: block; height: auto; overflow: visible; }
+  body, .main { background: #fff; }
+  .card { box-shadow: none; border: 1px solid #bbb; break-inside: avoid; }
+  .table-wrap { max-height: none !important; overflow: visible; }
+}
+a { color: var(--leaf-deep); text-underline-offset: 2px; }
+a:hover { color: var(--leaf); }
+@media (min-width: 1180px) { .site-run-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

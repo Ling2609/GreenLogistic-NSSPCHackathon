@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom'
-import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList } from 'lucide-react'
+import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList, Sprout, Warehouse, Store, KeyRound } from 'lucide-react'
 
 import LiveMapDashboard from './LiveMapDashboard'
 import OrdersPage from './OrdersPage'
@@ -10,19 +10,28 @@ import AccountsPage from './AccountsPage'
 import BoardPage from './BoardPage'
 import DriverPage from './DriverPage'
 import LoginPage from './LoginPage'
+import CustomersPage from './CustomersPage'
+import SitePage from './SitePage'
+import AccountPage from './AccountPage'
 import { apiFetch, getToken, setToken } from './api'
 import { AuthContext, useAuth, roleNames, can } from './auth'
 import { Spinner } from './ui'
 
-// Each page and who sees it
+// Each page and who sees it. The first page someone can see is their home.
+const isRole = (...roles) => (u) => roles.includes(u.role)
 const pages = [
-  { to: '/', label: 'Dispatch plan', short: 'Plan', icon: Map, element: <LiveMapDashboard />, show: can.plan },
-  { to: '/board', label: "Today's dispatch", short: 'Today', icon: ClipboardList, element: <BoardPage />, show: can.plan },
-  { to: '/orders', label: 'Orders', icon: PackageSearch, element: <OrdersPage />, show: u => u.role !== 'driver' },
-  { to: '/fleet', label: 'Fleet', icon: Truck, element: <FleetPage />, show: can.plan },
+  { to: '/', label: "Today's dispatch", short: 'Today', icon: ClipboardList, element: <BoardPage />, show: isRole('dispatcher') },
+  { to: '/', label: 'My farm', short: 'Farm', icon: Sprout, element: <SitePage />, show: isRole('farm_manager') },
+  { to: '/', label: 'My hub', short: 'Hub', icon: Warehouse, element: <SitePage />, show: isRole('hub_operator') },
+  { to: '/', label: 'My runs', short: 'Runs', icon: RouteIcon, element: <DriverPage />, show: isRole('driver') },
+  { to: '/', label: 'My orders', short: 'Orders', icon: PackageSearch, element: <OrdersPage />, show: isRole('buyer') },
+  { to: '/map', label: 'Route map', short: 'Map', icon: Map, element: <LiveMapDashboard />, show: can.plan },
+  { to: '/orders', label: 'Orders', icon: PackageSearch, element: <OrdersPage />, show: isRole('dispatcher', 'farm_manager', 'hub_operator') },
+  { to: '/customers', label: 'Customers', short: 'Shops', icon: Store, element: <CustomersPage />, show: can.manage },
+  { to: '/fleet', label: 'Fleet', icon: Truck, element: <FleetPage />, show: can.manage },
   { to: '/settings', label: 'What-if', icon: SlidersHorizontal, element: <SettingsPage />, show: can.plan },
-  { to: '/runs', label: 'My runs', icon: RouteIcon, element: <DriverPage />, show: u => u.role === 'driver' },
   { to: '/accounts', label: 'Accounts', short: 'People', icon: Users, element: <AccountsPage />, show: can.manage },
+  { to: '/account', label: 'My account', short: 'Me', icon: KeyRound, element: <AccountPage />, show: () => true },
 ]
 const pagesFor = (user) => pages.filter(p => p.show(user))
 

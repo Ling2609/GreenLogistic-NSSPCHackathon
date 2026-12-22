@@ -59,9 +59,12 @@ def test_cancelled_orders_leave_the_plan(make):
     orders = d.get("/api/orders").json()
     first = orders[0]["id"]
     assert d.patch(f"/api/orders/{first}", json={"status": "CANCELLED"}).json()["status"] == "CANCELLED"
-    assert d.patch(f"/api/orders/{first}", json={"status": "CONFIRMED"}).status_code == 422
     before = d.get("/api/compare").json()["options"]["B"]["boxes"]
     assert before < sum(o["boxes"] for o in orders)
+    # A cancel made by mistake can be undone: the order comes back as confirmed and rejoins the plans
+    assert d.patch(f"/api/orders/{first}", json={"status": "CONFIRMED"}).json()["status"] == "CONFIRMED"
+    assert d.get("/api/compare").json()["options"]["B"]["boxes"] > before
+    assert d.patch(f"/api/orders/{first}", json={"status": "DELIVERED"}).status_code == 422  # only dispatching delivers
 
 
 def test_buyer_can_cancel_own_pending_only(make):

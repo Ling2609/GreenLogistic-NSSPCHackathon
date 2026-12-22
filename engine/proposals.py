@@ -50,6 +50,7 @@ class Run:
     path: list
     stops: list
     leg: str = "direct"  # direct, linehaul (farm to hub) or lastmile (hub to customers)
+    pickups: list = field(default_factory=list)  # [{farm_id, lines: [{sku_id, boxes}]}]: what each farm loads
 
     @property
     def on_time(self) -> bool:
@@ -109,10 +110,16 @@ def _build_run(data: Dataset, sc: Scenario, option: str, run_id: str, farm: tupl
         km_total += road_km(cur[0], cur[1], farm[1], farm[2])
         path.append(list(farm[1:]))
     trip = trip_cost(v, km_total, fuel_price_rm=sc.fuel_price_rm, time_mult=sc.time_mult, co2_per_l=sc.co2_per_l)
+    loaded = Counter()
+    for st in stops:
+        for ln in st.lines:
+            loaded[ln["sku_id"]] += ln["boxes"]
+    # A truck that starts at a farm loads everything there; last-mile trucks load at the hub, not a farm
+    pickups = [] if leg == "lastmile" else [{"farm_id": farm[0], "lines": [{"sku_id": k, "boxes": v} for k, v in sorted(loaded.items())]}]
     return Run(option=option, run_id=run_id, farm_id=farm[0], region=region, vehicle_type=vtype, cold=cold,
                boxes=sum(s.boxes for s in stops), km=round(km_total, 2), hours=round(trip.hours, 2),
                fuel_l=round(trip.fuel_l, 2), cost_rm=round(trip.cost_rm, 2), co2_kg=round(trip.co2_kg, 2),
-               spoiled_boxes=round(spoiled_total, 2), path=path, stops=stops, leg=leg)
+               spoiled_boxes=round(spoiled_total, 2), path=path, stops=stops, leg=leg, pickups=pickups)
 
 
 def _line(a: Allocation, boxes: int) -> dict:

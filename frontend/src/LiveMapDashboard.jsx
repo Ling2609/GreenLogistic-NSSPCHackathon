@@ -16,6 +16,16 @@ function LiveMapDashboard() {
   const meta = useApi('/api/scenarios')
   const planReq = useApi(`/api/plan?option=${option}&scenario=${scenario}`)
   const compareReq = useApi(`/api/compare?scenario=${scenario}`)
+  const catalog = useApi('/api/catalog')
+  const cat = catalog.data || catalog.previous
+  const names = cat ? Object.fromEntries([
+    ...cat.farms.map(f => [f.farm_id, f.farm_name || f.farm_id]),
+    ...cat.hubs.map(h => [h.hub_id, h.hub_name]),
+    ...cat.customers.map(c => [c.customer_id, c.customer_name]),
+    ...cat.products.map(p => [p.sku_id, p.sku_name]),
+    ...cat.vehicles.map(v => [v.vehicle_type_id, v.vehicle_name]),
+  ]) : {}
+  const n = (id) => names[id] || id
 
   // Keep the last plan on screen while the next one loads
   const data = planReq.data || (planReq.error ? null : planReq.previous)
@@ -42,7 +52,7 @@ function LiveMapDashboard() {
     <div className="dispatch">
       <section className="dispatch-panel" aria-label="Plan settings and results">
         <div>
-          <h1>Dispatch plan</h1>
+          <h1>Route map</h1>
           <p className="lede">{meta.data?.options[option] || 'Pick how produce gets from farms to customers.'}</p>
         </div>
 
@@ -122,8 +132,8 @@ function LiveMapDashboard() {
                     opacity: dim ? 0.12 : 0.85, dashArray: r.cold ? null : '7 7', lineCap: 'round',
                   }}>
                   <Tooltip sticky>
-                    <strong>{r.run_id}</strong>, {legLabel[r.leg].toLowerCase()} by {r.vehicle_type}<br />
-                    {r.farm_id} to {r.region}: {r.stops.length} stops, {r.boxes} boxes<br />
+                    <strong>{r.run_id}</strong>, {legLabel[r.leg].toLowerCase()} by {n(r.vehicle_type).toLowerCase()}<br />
+                    {n(r.farm_id)} to {r.region}: {r.stops.length} stops, {r.boxes} boxes<br />
                     {num(r.km)} km, {rm(r.cost_rm)}
                   </Tooltip>
                 </Polyline>
@@ -132,7 +142,7 @@ function LiveMapDashboard() {
             {[...customers.values()].map(c => (
               <CircleMarker key={c.customer_id} center={[c.lat, c.lon]} radius={6}
                 pathOptions={{ color: '#fff', weight: 1.5, fillColor: c.on_time ? mapColors.customer : mapColors.late, fillOpacity: 1 }}>
-                <Tooltip>{c.customer_id}: {c.boxes} boxes on {c.runs.length} run{c.runs.length > 1 ? 's' : ''}{c.on_time ? '' : ', late'}</Tooltip>
+                <Tooltip><strong>{n(c.customer_id)}</strong>: {c.boxes} boxes on {c.runs.length} run{c.runs.length > 1 ? 's' : ''}{c.on_time ? '' : ', late'}</Tooltip>
               </CircleMarker>
             ))}
             {data?.hub_candidates.map(h => {
@@ -185,10 +195,10 @@ function LiveMapDashboard() {
                       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRun(r.run_id) } }}>
                       <td><strong>{r.run_id}</strong></td>
                       <td>{r.leg === 'direct' ? legLabel[r.leg] : <span className="pill is-hub">{legLabel[r.leg]}</span>}</td>
-                      <td>{r.farm_id}</td>
+                      <td>{n(r.farm_id)}</td>
                       <td>{r.region}</td>
-                      <td><span className={`pill ${r.cold ? 'is-cold' : 'is-amb'}`}>{r.vehicle_type}</span></td>
-                      <td>{r.stops.map(s => s.customer_id).join(', ')}</td>
+                      <td><span className={`pill ${r.cold ? 'is-cold' : 'is-amb'}`}>{n(r.vehicle_type)}</span></td>
+                      <td className="stops-cell">{r.stops.map(s => n(s.customer_id)).join(', ')}</td>
                       <td className="num">{r.boxes}</td>
                       <td className="num">{num(r.km)}</td>
                       <td className="num">{num(r.hours, 1)}</td>
@@ -207,7 +217,7 @@ function LiveMapDashboard() {
             <h2>Orders the farms can't fully supply</h2>
             <ul className="small muted" style={{ margin: 0, paddingLeft: 18 }}>
               {data.unserved.map((u, i) => (
-                <li key={i}>{u.customer_id} is short {u.boxes} boxes of {u.sku_id}. {u.reason}.</li>
+                <li key={i}>{n(u.customer_id)} is short {u.boxes} boxes of {n(u.sku_id)}. {u.reason}.</li>
               ))}
             </ul>
           </section>
