@@ -464,3 +464,60 @@ input[type='range']:disabled { cursor: not-allowed; opacity: 0.45; }
 a { color: var(--leaf-deep); text-underline-offset: 2px; }
 a:hover { color: var(--leaf); }
 @media (min-width: 1180px) { .site-run-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---------- Motion: each effect explains a change, and all of it is off with reduced motion ---------- */
+:root { --ease-spring: cubic-bezier(.34, 1.56, .64, 1); }
+
+/* A page arrives in reading order: heading, then each block a beat later */
+.page > * { animation: page-in 0.36s var(--ease) both; }
+.page > *:nth-child(2) { animation-delay: 40ms; }
+.page > *:nth-child(3) { animation-delay: 80ms; }
+.page > *:nth-child(4) { animation-delay: 120ms; }
+.page > *:nth-child(n+5) { animation-delay: 160ms; }
+.stats > *, .stat-grid > * { animation: page-in 0.32s var(--ease) both; }
+.stats > *:nth-child(2), .stat-grid > *:nth-child(2) { animation-delay: 30ms; }
+.stats > *:nth-child(3), .stat-grid > *:nth-child(3) { animation-delay: 60ms; }
+.stats > *:nth-child(n+4), .stat-grid > *:nth-child(n+4) { animation-delay: 90ms; }
+
+/* Numbers count to their new value without the row shifting */
+.count-up { font-variant-numeric: tabular-nums; }
+
+/* Charts: lines draw left to right, points and bars follow */
+.chart-line-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: line-draw 0.9s var(--ease) 0.1s forwards; }
+.chart-line-fade { animation: route-in 0.6s var(--ease) 0.2s both; }
+@keyframes line-draw { to { stroke-dashoffset: 0; } }
+.chart-dot { animation: dot-in 0.3s var(--ease-spring) both; animation-delay: calc(0.15s + var(--i, 0) * 60ms); transform-box: fill-box; transform-origin: center; transition: r 0.15s var(--ease); }
+@keyframes dot-in { from { opacity: 0; transform: scale(0); } }
+.chart-bar { animation: bar-up 0.5s var(--ease) both; animation-delay: calc(var(--i, 0) * 50ms); }
+@keyframes bar-up { from { transform: scaleY(0); } }
+
+/* Map: the selected run's truck */
+.truck-dot { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .35)); }
+
+/* Feedback: a finished step and a success message confirm themselves */
+.step.is-done .step-n { animation: check-pop 0.4s var(--ease-spring); }
+@keyframes check-pop { 0% { transform: scale(.4); } 100% { transform: scale(1); } }
+.notice.is-ok::before {
+  content: ""; flex-shrink: 0; width: 18px; height: 18px; margin-top: 1px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cdefs%3E%3Cmask id='m'%3E%3Ccircle cx='9' cy='9' r='9' fill='white'/%3E%3Cpath d='M5 9.4l2.7 2.7L13 6.8' stroke='black' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3C/defs%3E%3Crect width='18' height='18' mask='url(%23m)'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cdefs%3E%3Cmask id='m'%3E%3Ccircle cx='9' cy='9' r='9' fill='white'/%3E%3Cpath d='M5 9.4l2.7 2.7L13 6.8' stroke='black' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/mask%3E%3C/defs%3E%3Crect width='18' height='18' mask='url(%23m)'/%3E%3C/svg%3E") center / contain no-repeat;
+  animation: check-pop 0.4s var(--ease-spring) 0.05s both;
+}
+.driver-stops li.is-done .stop-n { animation: check-pop 0.4s var(--ease-spring); }
+.driver-stops li.is-next { box-shadow: 0 0 0 0 var(--leaf-wash); animation: next-up 0.6s var(--ease) both; }
+@keyframes next-up { from { box-shadow: 0 0 0 6px var(--leaf-wash); } to { box-shadow: 0 0 0 0 transparent; } }
+
+/* Lists: a new row slides in rather than appearing */
+.table tbody tr { animation: row-in 0.28s var(--ease) both; }
+.table tbody tr:nth-child(2) { animation-delay: 20ms; } .table tbody tr:nth-child(3) { animation-delay: 40ms; }
+.table tbody tr:nth-child(4) { animation-delay: 60ms; } .table tbody tr:nth-child(n+5) { animation-delay: 80ms; }
+@keyframes row-in { from { opacity: 0; transform: translateY(4px); } }
+
+/* Option cards on the Board lift into place when picked */
+.option-pick[aria-checked="true"] { animation: check-pop 0.3s var(--ease-spring); }
+
+@media (prefers-reduced-motion: reduce) {
+  .page > *, .stats > *, .stat-grid > *, .chart-line-fade, .chart-dot, .chart-bar, .table tbody tr,
+  .step.is-done .step-n, .notice.is-ok::before, .driver-stops li.is-done .stop-n, .driver-stops li.is-next, .option-pick { animation: none !important; }
+  .chart-line-draw { animation: none !important; stroke-dashoffset: 0; }
+}
