@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+from datetime import timedelta
 
 import pandas as pd
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from engine.data import Dataset, DataError
@@ -49,11 +50,15 @@ def is_empty(session: Session) -> bool:
 
 def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
     """Replace farms, products, customers, vehicles, hubs, capacities and imported demand with the dataset's.
-    Orders typed into the app are kept when their customer and product still exist."""
+    Orders typed into the app, and orders already delivered, are kept (with their ids, which finished runs refer to)
+    when their customer and product still exist."""
+    if session.scalar(select(m.DispatchRun).where(m.DispatchRun.status != "COMPLETED").limit(1)):
+        raise DataError("Trucks are still planned or on the road. Finish those runs, or undo the plan, then import.")
+    # SQLite hands out freed ids again; new orders must not take the id of an order on an old run
+    last_id = session.scalar(select(func.max(m.Order.id))) or 0
     manual = [
-        {c: getattr(o, c) for c in ("customer_id", "sku_id", "boxes", "cold_storage_requested", "max_lead_time_h",
-                                     "status", "source", "created_at")}
-        for o in session.scalars(select(m.Order).where(m.Order.source == "manual"))
+        {c.name: getattr(o, c.name) for c in m.Order.__table__.columns}
+        for o in session.scalars(select(m.Order).where(or_(m.Order.source == "manual", m.Order.status == "DELIVERED")))
     ]
     manual_customers = {
         c.customer_id: {k: getattr(c, k) for k in _columns(m.Customer)}
@@ -85,6 +90,8 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
             "cold_storage_requested": bool(int(_clean(cold) or 0)), "max_lead_time_h": float(_clean(lead) or 48),
             "status": "PENDING", "source": "import",
         })
+    if session.get_bind().dialect.name == "sqlite":
+        demand = [{**d, "id": last_id + i} for i, d in enumerate(demand, 1)]
     if demand:
         session.execute(m.Order.__table__.insert(), demand)
     counts["orders"] = len(demand)
@@ -100,7 +107,7 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
             session.add(m.Customer(**saved))
             customers.add(o["customer_id"])
         session.add(m.Order(**o))
-        kept += 1
+        kept += o["source"] == "manual"
     counts["manual_orders_kept"] = kept
 
     vehicle_types = set(data.vehicles["vehicle_type_id"])
@@ -120,11 +127,20 @@ def _frame(session: Session, model) -> pd.DataFrame:
 
 
 def load_from_db(session: Session, statuses: tuple | None = None) -> Dataset:
-    """Build the planner's Dataset from the database. By default every order except cancelled ones
-    (the weekly picture for what-ifs); pass statuses to plan only, say, confirmed orders."""
+    """Build the planner's Dataset from the database. By default this is the current week's picture for
+    what-ifs: every open order, plus what was delivered in the last 7 days (and since the last import, which brings
+    its own week of demand). Pass statuses to plan only, say, confirmed orders."""
     if is_empty(session):
         raise DataError("The database has no data yet. Import a workbook first.")
-    q = select(m.Order).where(m.Order.status.in_(statuses)) if statuses else select(m.Order).where(m.Order.status != "CANCELLED")
+    last = session.scalars(select(m.ImportRun).order_by(m.ImportRun.id.desc())).first()
+    if statuses:
+        q = select(m.Order).where(m.Order.status.in_(statuses))
+    else:
+        since = m.utcnow() - timedelta(days=7)
+        if last:
+            since = max(since, m.aware(last.created_at))
+        q = select(m.Order).where(or_(m.Order.status.not_in(("CANCELLED", "DELIVERED")),
+                                      and_(m.Order.status == "DELIVERED", m.Order.delivered_at >= since)))
     orders = session.scalars(q).all()
     demand = pd.DataFrame([{
         "order_id": o.id, "customer_id": o.customer_id, "sku_id": o.sku_id, "weekly_demand_mean_boxes": o.boxes,
@@ -132,7 +148,6 @@ def load_from_db(session: Session, statuses: tuple | None = None) -> Dataset:
     } for o in orders], columns=["order_id", "customer_id", "sku_id", "weekly_demand_mean_boxes",
                                   "cold_storage_requested", "max_lead_time_h"])
     hubs = _frame(session, m.Hub)
-    last = session.scalars(select(m.ImportRun).order_by(m.ImportRun.id.desc())).first()
     return Dataset(
         farms=_frame(session, m.Farm), products=_frame(session, m.Product),
         farm_products=_frame(session, m.FarmProduct).drop(columns=["id"], errors="ignore"),

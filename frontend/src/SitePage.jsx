@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { Sprout, Warehouse, Printer, Snowflake, Save } from 'lucide-react'
-import { apiFetch, useApi } from './api'
+import { Sprout, Warehouse, Printer, Snowflake, Save, PackageCheck, Send } from 'lucide-react'
+import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Spinner, Stat } from './ui'
 import { runStatus, num } from './theme'
 import { useAuth } from './auth'
+import { ForecastCard } from './ForecastCard'
 
 const loadLine = (lines) => lines.map(l => `${num(l.boxes)} ${l.name}`).join(', ')
 
@@ -65,8 +66,23 @@ function FarmLoads({ today }) {
   )
 }
 
-function HubRuns({ today }) {
-  if (today.plan.option !== 'C') {
+function HubRuns({ today, onChange }) {
+  const [busy, setBusy] = useState(null)
+  const [status, setStatus] = useState(null)
+  const move = async (r, to, text) => {
+    setBusy(r.id)
+    setStatus(null)
+    try {
+      await apiFetch(`/api/runs/${r.id}`, jsonBody('PATCH', { status: to }))
+      setStatus({ ok: true, text })
+      onChange()
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
+    } finally {
+      setBusy(null)
+    }
+  }
+  if (!today.inbound.length && !today.outbound.length) {
     return (
       <Card>
         <p className="muted" style={{ margin: 0 }}>
@@ -83,6 +99,7 @@ function HubRuns({ today }) {
         <Stat label="Trucks coming in" value={num(today.inbound.length)} hint={`${num(inBoxes)} boxes to unload and sort`} />
         <Stat label="Trucks going out" value={num(today.outbound.length)} hint={`${num(outBoxes)} boxes to load`} />
       </div>
+      {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ marginBottom: 16 }}>{status.text}</div>}
       <h2 className="site-section">Coming in from farms</h2>
       {today.inbound.length === 0 && <p className="muted">No trucks are bringing produce to {today.name} on this plan.</p>}
       <div className="run-cards site-run-grid">
@@ -93,6 +110,12 @@ function HubRuns({ today }) {
               <thead><tr><th>From</th><th>Products</th></tr></thead>
               <tbody>{r.pickups.map(p => <tr key={p.farm_id}><td>{p.name}</td><td>{loadLine(p.lines)}</td></tr>)}</tbody>
             </table>
+            {r.status === 'DISPATCHED' && (
+              <button type="button" className="btn site-run-action no-print" disabled={busy === r.id} aria-busy={busy === r.id}
+                onClick={() => move(r, 'COMPLETED', `Truck ${r.truck_id} checked in with ${num(r.boxes)} boxes.`)}>
+                {busy === r.id ? <Spinner /> : <PackageCheck size={16} aria-hidden="true" />} Boxes received
+              </button>
+            )}
           </Card>
         ))}
       </div>
@@ -107,6 +130,12 @@ function HubRuns({ today }) {
                 <li key={i}><span className="stop-n">{i + 1}</span><span><strong>{s.name}</strong>, {loadLine(s.lines)}</span></li>
               ))}
             </ol>
+            {r.status === 'PLANNED' && r.truck_id && (
+              <button type="button" className="btn site-run-action no-print" disabled={busy === r.id} aria-busy={busy === r.id}
+                onClick={() => move(r, 'DISPATCHED', `Truck ${r.truck_id} is on its way with ${num(r.boxes)} boxes.`)}>
+                {busy === r.id ? <Spinner /> : <Send size={16} aria-hidden="true" />} Loaded, send out
+              </button>
+            )}
           </Card>
         ))}
       </div>
@@ -137,12 +166,12 @@ function SupplyCard() {
   }
 
   return (
-    <Card flush title="What you can send" aside="Boxes per planning period">
+    <Card flush title="What you can send" aside="Boxes a day">
       {supply.error && <div style={{ padding: '0 22px 22px' }}><ErrorBox message={supply.error} onRetry={supply.reload} /></div>}
       {data && (
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th>Product</th><th className="num">Boxes you can send</th><th><span className="sr-only">Save</span></th></tr></thead>
+            <thead><tr><th>Product</th><th className="num">Boxes a day</th><th><span className="sr-only">Save</span></th></tr></thead>
             <tbody>
               {data.products.map(p => {
                 const value = edits[p.sku_id] ?? String(p.daily_capacity_boxes)
@@ -178,6 +207,7 @@ function SupplyCard() {
 export default function SitePage() {
   const { user } = useAuth()
   const today = useApi('/api/site/today')
+  useAutoRefresh(today.refresh)
   const farm = user.role === 'farm_manager'
   const data = today.data || today.previous
   return (
@@ -194,10 +224,11 @@ export default function SitePage() {
             {data.plan && <button type="button" className="btn btn-quiet btn-sm no-print" onClick={() => window.print()}><Printer size={14} aria-hidden="true" /> Print</button>}
             <button type="button" className="btn btn-quiet btn-sm no-print" onClick={today.refresh}>Refresh</button>
           </div>
-          {!data.plan ? <NoPlan kind={data.kind} /> : (farm ? <FarmLoads today={data} /> : <HubRuns today={data} />)}
+          {!data.plan ? <NoPlan kind={data.kind} /> : (farm ? <FarmLoads today={data} /> : <HubRuns today={data} onChange={today.refresh} />)}
         </>
       )}
       {farm && <SupplyCard />}
+      {farm && <ForecastCard mine />}
     </Page>
   )
 }

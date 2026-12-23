@@ -5,7 +5,7 @@ Every kind of test the project has, how to run it, and the latest results.
 | Kind | What it checks | Where | Run it |
 | --- | --- | --- | --- |
 | Unit | Planning engine on its own: allocation, costs, milk runs, hubs, scenarios, route solvers, OSRM distances with a fake server | `tests/test_engine.py`, `test_hubs.py`, `test_routing.py` | `python -m pytest tests/test_engine.py tests/test_hubs.py tests/test_routing.py` |
-| Integration | API and database together: imports, migrations, sign-in, orders, dispatch, driver stops, customers, farm supply, farm and hub views | `tests/test_api.py`, `test_db.py`, `test_auth.py`, `test_lifecycle.py`, `test_usability.py` | `python -m pytest` |
+| Integration | API and database together: imports, migrations, sign-in, orders, dispatch, driver stops, customers, farm supply, farm and hub views | `tests/test_api.py`, `test_db.py`, `test_auth.py`, `test_lifecycle.py`, `test_usability.py`, `test_operations.py` (days that go wrong, hub check-in, reports, forecast, upgrading an older database) | `python -m pytest` |
 | Security | Every endpoint against every role (and signed out), buyers limited to their own shop, no password hashes in answers, sign-in throttling, tampered tokens, SQL and script injection text, bad input, non-workbook uploads | `tests/test_security.py` | `python -m pytest tests/test_security.py` |
 | Performance | Each screen answers within its time budget for one person; repeat plans come from the cache and are recomputed after a change | `tests/test_performance.py` | `python -m pytest tests/test_performance.py` |
 | Load | Many people using the API at once, with realistic actions per role | `tests/load/load_test.py` | start the API, then `python tests/load/load_test.py --users 20 --seconds 30` |
@@ -17,14 +17,15 @@ Every kind of test the project has, how to run it, and the latest results.
 
 `npm run e2e` starts its own API on port 8765 with a fresh SQLite database and the sample data, and the built dashboard on port 4173. Set `PYTHON` to the Python that has `requirements.txt` installed.
 
-## Latest results (19 December 2026)
+## Latest results (23 December 2026)
 
 | Kind | Result |
 | --- | --- |
-| Unit, integration, security, performance | 80 passed |
-| Browser: system, responsive, accessibility | 24 passed |
+| Unit, integration, security, performance | 99 passed. The operations tests also passed on PostgreSQL 16 |
+| Browser: system, responsive, accessibility | 27 passed |
 | Lint and build | Clean |
-| Load: 20 people at once for 30 s, about 23 requests a second | 0 errors in 701 requests. p95 under 1.9 s for every request type, including Option C hub plans. |
+| Load: 20 people at once for 30 s, about 27 requests a second | 0 errors in 838 requests. p95 under 2 s for every request type, including Option C hub plans |
+| Backup and restore | The README's `pg_dump` and `pg_restore` options brought back every order and account |
 
 ## Problems the tests found, now fixed
 
@@ -37,3 +38,4 @@ Every kind of test the project has, how to run it, and the latest results.
 | Load | Every new order rebuilt the whole planning dataset at once, so a burst of orders slowed everyone down | The rebuild waits until the next request that needs it, so a burst costs one rebuild |
 | CI (end-to-end) | A request arriving while the data was reloading got the old data, so a customer just added was sometimes missing from the order form (failed about one run in two) | Reloads are counted; a request waits for a reload in progress, and a change made during a reload triggers one more. Two regression tests |
 | End-to-end | After a driver's last stop, the run correctly moved to the completed list; the test assumed it stayed | Test fixed to expect it |
+| End-to-end | When one truck of a split order failed to deliver, the order stayed "On the road" until the other truck arrived, so nobody was told | The failed boxes become their own "Not delivered" order at once |

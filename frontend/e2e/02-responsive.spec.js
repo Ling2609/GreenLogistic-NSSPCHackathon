@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 import { signIn } from './helpers'
 
 const screens = {
-  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/settings', '/accounts', '/account'],
+  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/reports', '/settings', '/accounts', '/account'],
   'farm@demo.local': ['/', '/map', '/orders'],
   'hub@demo.local': ['/', '/orders'],
   'buyer@demo.local': ['/', '/account'],
