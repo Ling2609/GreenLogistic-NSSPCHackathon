@@ -6,7 +6,7 @@ import threading
 from dataclasses import asdict
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,7 @@ from db.session import database_url, make_engine, make_sessionmaker, migrate
 from db import store
 from db import auth
 from db import lifecycle
+from db import reports
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -434,11 +435,14 @@ def get_orders(user=Depends(current_user)):
         if user.role == "buyer":
             q = q.filter(models.Order.customer_id == user.customer_id)
         rows = q.order_by(models.Order.id).all()
+        where = lifecycle.tracking(session, [row[0] for row in rows])
         return [{
             "id": o.id, "customer_id": o.customer_id, "customer_name": cname or o.customer_id, "state": state,
             "sku_id": o.sku_id, "sku_name": sname or o.sku_id, "boxes": o.boxes,
             "cold_storage_requested": int(o.cold_storage_requested), "max_lead_time_h": o.max_lead_time_h,
             "status": o.status, "source": o.source, "created_at": o.created_at.isoformat(),
+            "note": o.note, "delivered_at": models.aware(o.delivered_at).isoformat() if o.delivered_at else None,
+            "tracking": where.get(o.id),
         } for o, state, cname, sname in rows]
 
 
@@ -602,11 +606,39 @@ def preview_dispatch(scenario: str = "S0", user=Depends(allow("dispatcher"))):
     with Session() as session:
         if not session.query(models.Order).filter(models.Order.status == "CONFIRMED").first():
             return {"orders": 0, "options": {}, "cheapest": None}
-        data = store.load_from_db(session, statuses=("CONFIRMED",))
+        data = lifecycle.confirmed_dataset(session)
     c = compare(data, get_scenario(scenario, deliveries_per_week=1))
     keep = ("cost_rm", "trucks", "km", "co2_kg", "on_time_pct", "unserved_boxes", "hubs_open")
     return {"orders": len(data.demand), "cheapest": c["cheapest"],
             "options": {o: {k: v.get(k) for k in keep} for o, v in c["options"].items()}}
+
+
+@app.delete("/api/dispatch/{plan_id}")
+def undo_dispatch(plan_id: int, user=Depends(allow("dispatcher"))):
+    """Undo a plan before any of its trucks leaves. Its orders go back to confirmed."""
+    with Session() as session:
+        try:
+            n = lifecycle.undo_dispatch(session, _plan_or_404(session, plan_id))
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+    reload_data()
+    return {"message": f"Plan {plan_id} is undone. {n} {'order is' if n == 1 else 'orders are'} confirmed and ready to plan again."}
+
+
+@app.post("/api/dispatch/{plan_id}/send")
+def send_dispatch(plan_id: int, user=Depends(allow("dispatcher"))):
+    """Send out every run on a plan that can leave now, and say why the others can't."""
+    with Session() as session:
+        sent, held = lifecycle.send_ready(session, _plan_or_404(session, plan_id))
+    reload_data()
+    return {"sent": sent, "held": held}
+
+
+def _plan_or_404(session, plan_id: int):
+    dp = session.get(models.DispatchPlan, plan_id)
+    if dp is None:
+        raise HTTPException(status_code=404, detail="No such dispatch plan.")
+    return dp
 
 
 @app.get("/api/runs/open")
@@ -632,9 +664,7 @@ def latest_dispatch(user=Depends(allow(*PLANNERS))):
 @app.get("/api/dispatch/{plan_id}")
 def get_dispatch(plan_id: int, user=Depends(allow(*PLANNERS))):
     with Session() as session:
-        dp = session.get(models.DispatchPlan, plan_id)
-        if dp is None:
-            raise HTTPException(status_code=404, detail="No such dispatch plan.")
+        dp = _plan_or_404(session, plan_id)
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
         runs = session.query(models.DispatchRun).filter(models.DispatchRun.plan_id == plan_id).order_by(models.DispatchRun.id).all()
         names = lifecycle.place_names(session)
@@ -656,9 +686,12 @@ def my_runs(user=Depends(allow("driver"))):
 
 
 @app.patch("/api/runs/{run_id}")
-def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher", "driver"))):
+def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher", "driver", "hub_operator"))):
+    """Send a run out or complete it. Hub operators check in trucks arriving at their hub and send out its deliveries."""
     with Session() as session:
-        run = _driver_run(session, run_id, user)
+        run = _own_run(session, run_id, user)
+        if user.role == "hub_operator" and (run.leg == "linehaul") != (body.status.upper() == "COMPLETED"):
+            raise HTTPException(status_code=403, detail="A hub checks in arriving trucks and sends out its own deliveries. The driver or dispatcher does the rest.")
         try:
             lifecycle.change_run_status(session, run, body.status.upper())
         except lifecycle.LifecycleError as e:
@@ -669,7 +702,24 @@ def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher",
     return out
 
 
-def _driver_run(session, run_id: int, user):
+class TruckChoice(BaseModel):
+    truck_id: Optional[str] = Field(default=None, max_length=40)
+
+
+@app.put("/api/runs/{run_id}/truck")
+def set_run_truck(run_id: int, body: TruckChoice, user=Depends(allow("dispatcher"))):
+    """Put a planned run on another truck, or take it off its truck."""
+    with Session() as session:
+        run = _own_run(session, run_id, user)
+        try:
+            lifecycle.assign_truck(session, run, body.truck_id)
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        trucks = {t.truck_id: t for t in session.query(models.Truck)}
+        return lifecycle.run_dict(run, trucks, lifecycle.place_names(session))
+
+
+def _own_run(session, run_id: int, user):
     run = session.get(models.DispatchRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="No such run.")
@@ -677,22 +727,48 @@ def _driver_run(session, run_id: int, user):
         truck = session.get(models.Truck, run.truck_id) if run.truck_id else None
         if truck is None or truck.driver_id != user.id:
             raise HTTPException(status_code=404, detail="No such run.")
+    if user.role == "hub_operator":
+        at_hub = run.stops[-1]["customer_id"] if run.leg == "linehaul" else run.origin_id
+        if not user.hub_id or at_hub != user.hub_id:
+            raise HTTPException(status_code=404, detail="No such run.")
     return run
 
 
-@app.post("/api/runs/{run_id}/stops/{index}/delivered")
-def deliver_stop(run_id: int, index: int, user=Depends(allow("dispatcher", "driver"))):
-    """Mark one stop handed over. The run completes itself after its last stop."""
+class Handover(BaseModel):
+    received_by: Optional[str] = Field(default=None, max_length=120)
+
+
+class FailedStop(BaseModel):
+    reason: str = Field(min_length=1, max_length=200)
+
+
+def _finish_stop(run_id: int, index: int, user, **result):
     with Session() as session:
-        run = _driver_run(session, run_id, user)
+        run = _own_run(session, run_id, user)
         try:
-            lifecycle.deliver_stop(session, run, index)
+            lifecycle.finish_stop(session, run, index, **result)
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
         out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session))
     reload_data()
     return out
+
+
+@app.post("/api/runs/{run_id}/stops/{index}/delivered")
+def deliver_stop(run_id: int, index: int, body: Optional[Handover] = None, user=Depends(allow("dispatcher", "driver"))):
+    """Mark one stop handed over. The run completes itself after its last stop."""
+    name = (body.received_by or "").strip() if body else ""
+    return _finish_stop(run_id, index, user, received_by=name or None)
+
+
+@app.post("/api/runs/{run_id}/stops/{index}/failed")
+def fail_stop(run_id: int, index: int, body: FailedStop, user=Depends(allow("dispatcher", "driver"))):
+    """The boxes couldn't be handed over. Their orders show as not delivered, with the reason, and can be planned again."""
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="Say why it couldn't be delivered.")
+    return _finish_stop(run_id, index, user, reason=reason)
 
 
 class CustomerIn(BaseModel):
@@ -775,7 +851,7 @@ def _own_site(user, farm_id: Optional[str], hub_id: Optional[str]):
 @app.get("/api/site/today")
 def site_today(farm_id: Optional[str] = None, hub_id: Optional[str] = None,
                user=Depends(allow("dispatcher", "farm_manager", "hub_operator"))):
-    """What a farm loads, or what a hub receives and sends out, on the latest dispatch plan."""
+    """What a farm loads, or what a hub receives and sends out, on the latest plan and any earlier run not finished yet."""
     kind, site = _own_site(user, farm_id, hub_id)
     if not site:
         raise HTTPException(status_code=422, detail="Your account isn't linked to a farm or hub yet. Ask a dispatcher.")
@@ -787,7 +863,10 @@ def site_today(farm_id: Optional[str] = None, hub_id: Optional[str] = None,
         if dp is None:
             return out
         out["plan"] = {"id": dp.id, "option": dp.option, "created_at": dp.created_at.isoformat()}
-        runs = session.query(models.DispatchRun).filter(models.DispatchRun.plan_id == dp.id).order_by(models.DispatchRun.id).all()
+        # A second plan today must not hide trucks from the first that still have to be loaded or received
+        runs = (session.query(models.DispatchRun)
+                .filter((models.DispatchRun.plan_id == dp.id) | (models.DispatchRun.status != "COMPLETED"))
+                .order_by(models.DispatchRun.id).all())
         for r in runs:
             d = lifecycle.run_dict(r, trucks, names)
             if kind == "farm":
@@ -821,7 +900,7 @@ class SupplyChange(BaseModel):
 
 @app.patch("/api/farm/supply")
 def change_supply(body: SupplyChange, user=Depends(allow("dispatcher", "farm_manager"))):
-    """A farm says how many boxes of a product it can send this period. 0 means none."""
+    """A farm says how many boxes of a product it can send a day. 0 means none."""
     kind, site = _own_site(user, body.farm_id, None)
     with Session() as session:
         if session.get(models.Farm, site) is None:
@@ -837,6 +916,41 @@ def change_supply(body: SupplyChange, user=Depends(allow("dispatcher", "farm_man
         session.commit()
     reload_data()
     return farm_supply(site if user.role == "dispatcher" else None, user)
+
+
+def _replace_data(session, data, name: str) -> dict:
+    try:
+        return store.import_dataset(session, data, name)
+    except DataError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+@app.get("/api/reports/results")
+def report_results(weeks: Optional[int] = Query(None, ge=1, le=260), user=Depends(allow("dispatcher"))):
+    """What finished plans delivered, what they cost, and what they saved against direct shipping. No weeks means all time."""
+    with Session() as session:
+        return reports.results(session, weeks)
+
+
+@app.get("/api/reports/deliveries.csv")
+def report_deliveries(weeks: Optional[int] = Query(None, ge=1, le=260), user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        text = reports.deliveries_csv(session, weeks)
+    # The byte order mark makes Excel read names with accents correctly
+    return Response("\ufeff" + text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="greenlogistics-deliveries.csv"'})
+
+
+@app.get("/api/forecast")
+def get_forecast(extra_pct: float = Query(0, ge=0, le=300), user=Depends(allow("dispatcher", "farm_manager"))):
+    """Expected orders for the next 7 days. Farm managers see their own farm's share."""
+    farm = None
+    if user.role == "farm_manager":
+        farm = user.farm_id
+        if not farm:
+            raise HTTPException(status_code=422, detail="Your account isn't linked to a farm yet. Ask a dispatcher.")
+    with Session() as session:
+        return reports.forecast(session, extra_pct=extra_pct, farm_id=farm)
 
 
 @app.post("/api/import")
@@ -861,7 +975,7 @@ async def import_workbook(file: UploadFile = File(...), user=Depends(allow("disp
         except Exception as e:  # not a readable workbook at all
             raise HTTPException(status_code=422, detail=f"This file couldn't be read as a workbook ({type(e).__name__}).") from None
     with Session() as session:
-        counts = store.import_dataset(session, data, name)
+        counts = _replace_data(session, data, name)
     reload_data()
     return {"message": f"Imported {name}.", "counts": counts}
 
@@ -872,7 +986,7 @@ def import_sample(user=Depends(allow("dispatcher"))):
     if Session is None:
         raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
     with Session() as session:
-        counts = store.import_dataset(session, load_dataset(None, SAMPLE_DIR), "sample data")
+        counts = _replace_data(session, load_dataset(None, SAMPLE_DIR), "sample data")
     reload_data()
     return {"message": "Sample data loaded.", "counts": counts}
 

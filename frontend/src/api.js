@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 // One place for the API address. Set VITE_API_URL in frontend/.env to point somewhere else.
 export const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
@@ -69,4 +69,35 @@ export function useApi(path) {
   // refresh: fetch again but keep showing the current data until the answer arrives
   const refresh = () => setReloadKey(k => k + 1)
   return { data: current ? state.data : null, previous: state.last, error: current ? state.error : '', loading: !current, reload, refresh }
+}
+
+// Keep a page current without a reload: refresh every so often, and when someone comes back to the tab
+export function useAutoRefresh(refresh, ms = 60_000) {
+  const latest = useRef(refresh)
+  useEffect(() => { latest.current = refresh })
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') latest.current() }
+    const id = setInterval(tick, ms)
+    document.addEventListener('visibilitychange', tick)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', tick) }
+  }, [ms])
+}
+
+export const jsonBody = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+// Save a file from the API (it needs the sign-in header, so a plain link can't fetch it)
+export async function download(path, filename) {
+  let response
+  try {
+    response = await fetch(`${API_BASE}${path}`, { headers: authHeaders() })
+  } catch (err) {
+    throw new Error("Can't reach the server. Check the connection and try again.", { cause: err })
+  }
+  if (!response.ok) throw new Error(`The download failed with error ${response.status}.`)
+  const url = URL.createObjectURL(await response.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

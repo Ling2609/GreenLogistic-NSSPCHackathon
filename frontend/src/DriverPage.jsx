@@ -1,27 +1,54 @@
-import { useEffect, useState } from 'react'
-import { Route as RouteIcon, Navigation, Check, Snowflake } from 'lucide-react'
-import { apiFetch, useApi } from './api'
+import { useState } from 'react'
+import { Route as RouteIcon, Navigation, Check, Snowflake, TriangleAlert } from 'lucide-react'
+import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Spinner } from './ui'
-import { runStatus, num } from './theme'
+import { runStatus, num, clock } from './theme'
 
-const REFRESH_MS = 60_000
+const reasons = ['Shop was closed', 'Customer refused the boxes', 'Boxes were damaged or spoiled', "Couldn't reach the place", 'Not enough time']
+const isDone = (s) => s.delivered || s.failed
 
 function directions(stop) {
   return `https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lon}&travelmode=driving`
-}
-
-function clock(iso) {
-  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
 
 function products(stop) {
   return (stop.lines || []).map(l => `${num(l.boxes)} ${l.name || l.sku_id}`).join(', ')
 }
 
-function RunCard({ run, busy, onStart, onDeliver }) {
-  const done = run.stops.filter(s => s.delivered).length
-  const next = run.stops.findIndex(s => !s.delivered)
+// Who took the boxes, or why nobody could. Opens under the stop so one tap on Delivered stays enough on a normal day.
+function StopDetails({ id, busy, onDeliver, onFail }) {
+  const [name, setName] = useState('')
+  const [reason, setReason] = useState('')
+  return (
+    <details className="stop-details">
+      <summary>Add who received it, or report a problem</summary>
+      <div className="stop-details-row">
+        <div className="field">
+          <label htmlFor={`${id}-by`}>Received by</label>
+          <input id={`${id}-by`} className="input" maxLength={120} autoComplete="off" value={name} onChange={e => setName(e.target.value)} />
+        </div>
+        <button type="button" className="btn btn-sm" disabled={busy || !name.trim()} onClick={() => onDeliver(name.trim())}><Check size={15} aria-hidden="true" /> Delivered to them</button>
+      </div>
+      <div className="stop-details-row">
+        <div className="field">
+          <label htmlFor={`${id}-why`}>Couldn't deliver</label>
+          <select id={`${id}-why`} className="input" value={reason} onChange={e => setReason(e.target.value)}>
+            <option value="">Choose a reason</option>
+            {reasons.map(r => <option key={r}>{r}</option>)}
+          </select>
+        </div>
+        <button type="button" className="btn btn-sm btn-bad" disabled={busy || !reason} onClick={() => onFail(reason)}><TriangleAlert size={15} aria-hidden="true" /> Not delivered</button>
+      </div>
+    </details>
+  )
+}
+
+function RunCard({ run, busy, onStart, onDeliver, onFail }) {
+  const done = run.stops.filter(isDone).length
+  const next = run.stops.findIndex(s => !isDone(s))
   const rolling = run.status === 'DISPATCHED'
+  const toHub = run.leg === 'linehaul'
+  const doneWord = (i) => (!toHub ? 'Delivered' : i < run.stops.length - 1 ? 'Picked up' : 'Arrived')
   return (
     <Card className="driver-run">
       <div className="driver-run-head">
@@ -39,9 +66,9 @@ function RunCard({ run, busy, onStart, onDeliver }) {
 
       {rolling && (
         <div className="driver-progress" role="progressbar" aria-valuemin={0} aria-valuemax={run.stops.length} aria-valuenow={done}
-          aria-label={`${done} of ${run.stops.length} stops delivered`}>
+          aria-label={`${done} of ${run.stops.length} stops done`}>
           <div style={{ width: `${(100 * done) / run.stops.length}%` }} />
-          <span>{done} of {run.stops.length} stops delivered</span>
+          <span>{done} of {run.stops.length} stops done</span>
         </div>
       )}
 
@@ -50,19 +77,22 @@ function RunCard({ run, busy, onStart, onDeliver }) {
           const isNext = rolling && i === next
           const key = `${run.id}:${i}`
           return (
-            <li key={i} className={s.delivered ? 'is-done' : isNext ? 'is-next' : ''}>
-              <span className="stop-n" aria-hidden="true">{s.delivered ? <Check size={14} strokeWidth={3} /> : i + 1}</span>
+            <li key={i} className={isDone(s) ? 'is-done' : isNext ? 'is-next' : ''}>
+              <span className="stop-n" aria-hidden="true">{s.failed ? '!' : s.delivered ? <Check size={14} strokeWidth={3} /> : i + 1}</span>
               <div className="driver-stop-body">
                 <strong>{s.name}</strong>
                 <span className="small muted">{products(s) || `${num(s.boxes)} boxes`}</span>
-                {s.delivered && s.delivered_at && <span className="small muted">Delivered at {clock(s.delivered_at)}</span>}
-                {!s.delivered && s.arrival_h != null && (
+                {s.delivered && s.delivered_at && <span className="small muted">{doneWord(i)} at {clock(s.delivered_at)}{s.received_by ? `, received by ${s.received_by}` : ''}</span>}
+                {s.failed && <span className="small is-bad-text">Not delivered: {s.reason}</span>}
+                {!isDone(s) && s.arrival_h != null && (
                   <span className="small muted">
-                    About {num(s.arrival_h, 1)}&nbsp;h after leaving{s.lead_time_h != null ? `, due within ${num(s.lead_time_h)}\u00a0h` : ''}
+                    {run.departed_at
+                      ? `Expected around ${clock(new Date(new Date(run.departed_at).getTime() + (s.drive_h ?? s.arrival_h) * 3600_000))}`
+                      : `About ${num(s.drive_h ?? s.arrival_h, 1)}\u00a0h after leaving`}
                   </span>
                 )}
               </div>
-              {!s.delivered && (
+              {!isDone(s) && (
                 <div className="driver-stop-actions">
                   <a className="btn btn-quiet btn-sm" href={directions(s)} target="_blank" rel="noreferrer">
                     <Navigation size={15} aria-hidden="true" /> Directions
@@ -70,11 +100,12 @@ function RunCard({ run, busy, onStart, onDeliver }) {
                   {rolling && (
                     <button type="button" className={`btn btn-sm ${isNext ? '' : 'btn-quiet'}`} disabled={busy === key}
                       aria-busy={busy === key} onClick={() => onDeliver(run, i)}>
-                      {busy === key ? <Spinner /> : <Check size={15} aria-hidden="true" />} Delivered
+                      {busy === key ? <Spinner /> : <Check size={15} aria-hidden="true" />} {doneWord(i)}
                     </button>
                   )}
                 </div>
               )}
+              {isNext && !toHub && <StopDetails id={`s-${run.id}-${i}`} busy={busy === key} onDeliver={name => onDeliver(run, i, name)} onFail={why => onFail(run, i, why)} />}
             </li>
           )
         })}
@@ -96,16 +127,9 @@ export default function DriverPage() {
   const [local, setLocal] = useState({}) // run id -> latest copy from our own changes
   const [busy, setBusy] = useState(null)
   const [error, setError] = useState('')
-  const { refresh } = runs
 
-  // Pick up new runs from the dispatcher without a reload, and again whenever the phone comes back to the app
-  useEffect(() => {
-    const tick = () => { if (document.visibilityState === 'visible') refresh() }
-    const id = setInterval(tick, REFRESH_MS)
-    document.addEventListener('visibilitychange', tick)
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', tick) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  // Pick up new runs from the dispatcher without a reload
+  useAutoRefresh(runs.refresh)
 
   const act = async (key, path, init) => {
     setBusy(key)
@@ -122,14 +146,15 @@ export default function DriverPage() {
   const start = (r) => act(r.id, `/api/runs/${r.id}`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'DISPATCHED' }),
   })
-  const deliver = (r, i) => act(`${r.id}:${i}`, `/api/runs/${r.id}/stops/${i}/delivered`, { method: 'POST' })
+  const deliver = (r, i, name) => act(`${r.id}:${i}`, `/api/runs/${r.id}/stops/${i}/delivered`, jsonBody('POST', { received_by: name || null }))
+  const fail = (r, i, reason) => act(`${r.id}:${i}`, `/api/runs/${r.id}/stops/${i}/failed`, jsonBody('POST', { reason }))
 
   // Our own latest copy wins unless the server already knows more (the dispatcher may have moved the run on)
-  const progress = r => ['PLANNED', 'DISPATCHED', 'COMPLETED'].indexOf(r.status) * 1000 + r.stops.filter(s => s.delivered).length
+  const progress = r => ['PLANNED', 'DISPATCHED', 'COMPLETED'].indexOf(r.status) * 1000 + r.stops.filter(isDone).length
   const list = (runs.data || runs.previous || []).map(r => (local[r.id] && progress(local[r.id]) >= progress(r) ? local[r.id] : r))
   const open = list.filter(r => r.status !== 'COMPLETED').sort((a, b) => (a.status === 'DISPATCHED' ? -1 : 0) - (b.status === 'DISPATCHED' ? -1 : 0))
   const done = list.filter(r => r.status === 'COMPLETED')
-  const stopsLeft = open.reduce((n, r) => n + r.stops.filter(s => !s.delivered).length, 0)
+  const stopsLeft = open.reduce((n, r) => n + r.stops.filter(s => !isDone(s)).length, 0)
   const first = !runs.data && !runs.previous
 
   return (
@@ -142,7 +167,7 @@ export default function DriverPage() {
         <Card><p className="muted" style={{ margin: 0 }}>Nothing to drive right now. New runs show up here once the dispatcher plans them.</p></Card>
       )}
       <div className="run-cards">
-        {open.map(r => <RunCard key={r.id} run={r} busy={busy} onStart={start} onDeliver={deliver} />)}
+        {open.map(r => <RunCard key={r.id} run={r} busy={busy} onStart={start} onDeliver={deliver} onFail={fail} />)}
       </div>
       {done.length > 0 && (
         <details className="driver-done">

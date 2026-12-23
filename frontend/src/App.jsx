@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom'
-import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList, Sprout, Warehouse, Store, KeyRound } from 'lucide-react'
+import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList, Sprout, Warehouse, Store, KeyRound, ChartNoAxesColumn } from 'lucide-react'
 
 import LiveMapDashboard from './LiveMapDashboard'
 import OrdersPage from './OrdersPage'
@@ -12,6 +12,7 @@ import DriverPage from './DriverPage'
 import LoginPage from './LoginPage'
 import CustomersPage from './CustomersPage'
 import SitePage from './SitePage'
+import ReportsPage from './ReportsPage'
 import AccountPage from './AccountPage'
 import { apiFetch, getToken, setToken } from './api'
 import { AuthContext, useAuth, roleNames, can } from './auth'
@@ -29,6 +30,7 @@ const pages = [
   { to: '/orders', label: 'Orders', icon: PackageSearch, element: <OrdersPage />, show: isRole('dispatcher', 'farm_manager', 'hub_operator') },
   { to: '/customers', label: 'Customers', short: 'Shops', icon: Store, element: <CustomersPage />, show: can.manage },
   { to: '/fleet', label: 'Fleet', icon: Truck, element: <FleetPage />, show: can.manage },
+  { to: '/reports', label: 'Reports', icon: ChartNoAxesColumn, element: <ReportsPage />, show: can.manage },
   { to: '/settings', label: 'What-if', icon: SlidersHorizontal, element: <SettingsPage />, show: can.plan },
   { to: '/accounts', label: 'Accounts', short: 'People', icon: Users, element: <AccountsPage />, show: can.manage },
   { to: '/account', label: 'My account', short: 'Me', icon: KeyRound, element: <AccountPage />, show: () => true },

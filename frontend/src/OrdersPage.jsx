@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Plus, PackageSearch, Search } from 'lucide-react'
-import { apiFetch, useApi } from './api'
+import { apiFetch, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Spinner } from './ui'
-import { orderStatus } from './theme'
+import { orderStatus, clock, dayTime } from './theme'
 import ImportCard from './ImportCard'
 import { can, useAuth } from './auth'
 
@@ -11,14 +11,26 @@ const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lea
 
 // Filter tabs: what a dispatcher usually looks for, in the order the work happens
 const views = [
-  ['open', 'Open', s => ['PENDING', 'CONFIRMED', 'PLANNED', 'DISPATCHED', 'UNSERVED'].includes(s)],
+  ['open', 'Open', s => ['PENDING', 'CONFIRMED', 'PLANNED', 'DISPATCHED', 'UNSERVED', 'FAILED'].includes(s)],
   ['PENDING', 'Waiting to confirm', s => s === 'PENDING'],
   ['CONFIRMED', 'Confirmed', s => s === 'CONFIRMED'],
   ['moving', 'Planned or on the road', s => s === 'PLANNED' || s === 'DISPATCHED'],
-  ['UNSERVED', 'No supply', s => s === 'UNSERVED'],
+  ['attention', 'Needs attention', s => s === 'UNSERVED' || s === 'FAILED'],
   ['done', 'Delivered or cancelled', s => s === 'DELIVERED' || s === 'CANCELLED'],
   ['all', 'All', () => true],
 ]
+
+// One line under the status: where the boxes are, when they come, or why they didn't
+function whereIs(o) {
+  if (o.status === 'DELIVERED') return o.delivered_at ? dayTime(o.delivered_at) : ''
+  if (o.status === 'FAILED' || o.status === 'UNSERVED') return o.note || ''
+  const t = o.tracking
+  if (!t) return ''
+  if (t.eta) return new Date(t.eta) < new Date() ? 'Due any time now' : `Expected around ${new Date(t.eta).toDateString() === new Date().toDateString() ? clock(t.eta) : dayTime(t.eta)}`
+  if (t.stage === 'TO_HUB') return 'On its way to the hub'
+  if (t.stage === 'AT_HUB') return 'At the hub, leaving next'
+  return t.truck_id ? `Truck ${t.truck_id}, not left yet` : 'Waiting for a truck'
+}
 
 function OrdersPage() {
   const { user } = useAuth()
@@ -32,6 +44,7 @@ function OrdersPage() {
   const [view, setView] = useState('open')
   const [query, setQuery] = useState('')
   const [rowBusy, setRowBusy] = useState(null)
+  useAutoRefresh(orders.refresh)
 
   const products = catalog.data?.products || []
   const customers = catalog.data?.customers || []
@@ -65,6 +78,13 @@ function OrdersPage() {
     if (window.confirm(`Cancel ${o.boxes} boxes of ${o.sku_name} for ${o.customer_name}? It leaves every plan.`)) {
       act(`/api/orders/${o.id}`, { status: 'CANCELLED' }, o.id)
     }
+  }
+  const again = (o) => {
+    setForm({ customer_id: o.customer_id, sku_id: o.sku_id, boxes: String(Math.round(o.boxes)), cold: Boolean(o.cold_storage_requested), max_lead_time_h: String(o.max_lead_time_h) })
+    setStatus(null)
+    const box = document.getElementById('o-boxes')
+    box?.focus()
+    box?.scrollIntoView({ block: 'center' })
   }
   const pendingCount = countFor('PENDING')
 
@@ -191,16 +211,17 @@ function OrdersPage() {
                     <td>{o.cold_storage_requested ? <span className="pill is-cold">Refrigerated</span> : <span className="muted">No</span>}</td>
                     <td className="num">{o.max_lead_time_h} h</td>
                     <td>{o.source === 'manual' ? <span className="pill is-ok">In the app</span> : <span className="muted">Workbook</span>}</td>
-                    <td><span className={`pill ${orderStatus[o.status]?.[1] || 'is-amb'}`}>{orderStatus[o.status]?.[0] || o.status}</span></td>
+                    <td><span className={`pill ${orderStatus[o.status]?.[1] || 'is-amb'}`}>{orderStatus[o.status]?.[0] || o.status}</span>{whereIs(o) && <div className="small muted order-where">{whereIs(o)}</div>}</td>
                     <td className="row-actions">
-                      {manager && ['PENDING', 'UNSERVED', 'CANCELLED'].includes(o.status) && (
+                      {manager && ['PENDING', 'UNSERVED', 'FAILED', 'CANCELLED'].includes(o.status) && (
                         <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => act(`/api/orders/${o.id}`, { status: 'CONFIRMED' }, o.id)}>
-                          {o.status === 'CANCELLED' ? 'Reopen' : 'Confirm'}
+                          {o.status === 'CANCELLED' ? 'Reopen' : o.status === 'FAILED' ? 'Try again' : 'Confirm'}
                         </button>
                       )}
-                      {((manager && ['PENDING', 'CONFIRMED', 'UNSERVED', 'PLANNED'].includes(o.status)) || (buyer && o.status === 'PENDING')) && (
+                      {((manager && ['PENDING', 'CONFIRMED', 'UNSERVED', 'FAILED', 'PLANNED'].includes(o.status)) || (buyer && o.status === 'PENDING')) && (
                         <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => cancel(o)}>Cancel</button>
                       )}
+                      {buyer && o.status !== 'PENDING' && <button type="button" className="btn btn-quiet btn-sm" onClick={() => again(o)}>Order again</button>}
                     </td>
                   </tr>
                 ))}

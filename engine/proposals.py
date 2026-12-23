@@ -50,6 +50,7 @@ class Run:
     path: list
     stops: list
     leg: str = "direct"  # direct, linehaul (farm to hub) or lastmile (hub to customers)
+    start_h: float = 0.0  # hours the goods had been travelling when this truck left (hub deliveries)
     pickups: list = field(default_factory=list)  # [{farm_id, lines: [{sku_id, boxes}]}]: what each farm loads
 
     @property
@@ -119,7 +120,7 @@ def _build_run(data: Dataset, sc: Scenario, option: str, run_id: str, farm: tupl
     return Run(option=option, run_id=run_id, farm_id=farm[0], region=region, vehicle_type=vtype, cold=cold,
                boxes=sum(s.boxes for s in stops), km=round(km_total, 2), hours=round(trip.hours, 2),
                fuel_l=round(trip.fuel_l, 2), cost_rm=round(trip.cost_rm, 2), co2_kg=round(trip.co2_kg, 2),
-               spoiled_boxes=round(spoiled_total, 2), path=path, stops=stops, leg=leg, pickups=pickups)
+               spoiled_boxes=round(spoiled_total, 2), path=path, stops=stops, leg=leg, start_h=start_h, pickups=pickups)
 
 
 def _line(a: Allocation, boxes: int) -> dict:

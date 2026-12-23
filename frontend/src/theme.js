@@ -15,7 +15,12 @@ export const orderStatus = {
   DELIVERED: ['Delivered', 'is-ok'],
   CANCELLED: ['Cancelled', 'is-bad'],
   UNSERVED: ['No supply', 'is-bad'],
+  FAILED: ['Not delivered', 'is-bad'],
 }
+// Times are shown in the reader's own time zone
+export const dayTime = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+export const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+
 export const runStatus = {
   PLANNED: ['Planned', 'is-amb'],
   DISPATCHED: ['On the road', 'is-hub'],

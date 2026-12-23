@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -10,6 +10,15 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def aware(dt: datetime | None) -> datetime | None:
+    """SQLite gives back times without a zone; they were stored as UTC."""
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+# Malaysia has one time zone and no daylight saving, so a fixed offset is enough
+MYT = timezone(timedelta(hours=8))
 
 
 class Base(DeclarativeBase):
@@ -92,6 +101,8 @@ class Order(Base):
     max_lead_time_h: Mapped[float] = mapped_column(Float, default=48)
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
     source: Mapped[str] = mapped_column(String(20), default="manual")
+    note: Mapped[str | None] = mapped_column(String(255))  # why it wasn't supplied or delivered
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -131,7 +142,7 @@ class AuthToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
-ORDER_STATUSES = ("PENDING", "CONFIRMED", "PLANNED", "DISPATCHED", "DELIVERED", "CANCELLED", "UNSERVED")
+ORDER_STATUSES = ("PENDING", "CONFIRMED", "PLANNED", "DISPATCHED", "DELIVERED", "CANCELLED", "UNSERVED", "FAILED")
 TRUCK_STATUSES = ("AVAILABLE", "MAINTENANCE", "OFF_DUTY")
 RUN_STATUSES = ("PLANNED", "DISPATCHED", "COMPLETED")
 
@@ -176,4 +187,8 @@ class DispatchRun(Base):
     pickups: Mapped[list | None] = mapped_column(JSON, default=list)  # [{farm_id, lines}] loaded at each farm
     truck_id: Mapped[str | None] = mapped_column(ForeignKey("trucks.truck_id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(20), default="PLANNED")
+    co2_kg: Mapped[float | None] = mapped_column(Float)
+    leave_within_h: Mapped[float | None] = mapped_column(Float)  # slack before a lead time or shelf life is missed
+    departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
