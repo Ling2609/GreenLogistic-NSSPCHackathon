@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Sprout, Warehouse, Printer, Snowflake, Save, PackageCheck, Send } from 'lucide-react'
 import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
-import { Page, Card, ErrorBox, Spinner, Stat } from './ui'
-import { runStatus, num } from './theme'
+import { Page, Card, ErrorBox, Spinner, Stat, Notice } from './ui'
+import { runStatus, num, dayName, today } from './theme'
 import { useAuth } from './auth'
 import { ForecastCard } from './ForecastCard'
 
@@ -24,6 +24,7 @@ function RunHead({ r, children }) {
       <div>
         <h3>{r.run_code}{r.truck_id ? `, truck ${r.truck_id}` : ''}</h3>
         <p className="small muted">{r.vehicle_name}{children}</p>
+        {r.for_day && r.status === 'PLANNED' && r.for_day !== today() && <p className="small is-bad-text">{r.for_day > today() ? `Leaves ${dayName(r.for_day)}` : 'Should have left already'}</p>}
       </div>
       <div className="driver-run-tags">
         {r.cold && <span className="pill is-cold"><Snowflake size={13} aria-hidden="true" /> Cold</span>}
@@ -99,7 +100,7 @@ function HubRuns({ today, onChange }) {
         <Stat label="Trucks coming in" value={num(today.inbound.length)} hint={`${num(inBoxes)} boxes to unload and sort`} />
         <Stat label="Trucks going out" value={num(today.outbound.length)} hint={`${num(outBoxes)} boxes to load`} />
       </div>
-      {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ marginBottom: 16 }}>{status.text}</div>}
+      <Notice status={status} style={{ marginBottom: 16 }} />
       <h2 className="site-section">Coming in from farms</h2>
       {today.inbound.length === 0 && <p className="muted">No trucks are bringing produce to {today.name} on this plan.</p>}
       <div className="run-cards site-run-grid">
@@ -196,7 +197,7 @@ function SupplyCard() {
           </table>
         </div>
       )}
-      {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ margin: '0 22px 22px' }}>{status.text}</div>}
+      <Notice status={status} style={{ margin: '0 22px 22px' }} />
       <p className="small muted" style={{ margin: '0 22px 20px' }}>Set 0 when a product is out. A short harvest or a hail day? Lower it here before the dispatcher plans.</p>
     </Card>
   )

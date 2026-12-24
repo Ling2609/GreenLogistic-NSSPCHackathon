@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 // One place for the API address. Set VITE_API_URL in frontend/.env to point somewhere else.
 export const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
@@ -24,9 +24,11 @@ export async function apiFetch(path, options = {}) {
     })
   } catch (err) {
     if (err.name === 'AbortError') {
-      throw new Error(`The routing API at ${API_BASE} took too long to answer.`, { cause: err })
+      throw Object.assign(new Error('The server took too long to answer. Try again in a moment.', { cause: err }), { offline: true })
     }
-    throw new Error(`Can't reach the routing API at ${API_BASE}. Is the backend running (uvicorn main:app --reload)?`, { cause: err })
+    // offline: nothing came back at all, so a page can keep the work and send it later
+    const help = import.meta.env.DEV ? ` Is the backend running at ${API_BASE} (uvicorn main:app --reload)?` : ' Check the connection and try again.'
+    throw Object.assign(new Error(`Can't reach the server.${help}`, { cause: err }), { offline: true })
   } finally {
     clearTimeout(timer)
   }
@@ -43,8 +45,8 @@ export async function apiFetch(path, options = {}) {
   }
   if (!response.ok) {
     const detail = body && body.detail
-    const message = typeof detail === 'string' ? detail : `The routing API answered with error ${response.status}.`
-    throw new Error(message)
+    const message = typeof detail === 'string' ? detail : `The server answered with error ${response.status}.`
+    throw Object.assign(new Error(message), { status: response.status })
   }
   return body
 }
@@ -67,7 +69,7 @@ export function useApi(path) {
   const current = state.path === path
   const reload = () => { setState(s => ({ ...s, path: null, data: null, error: '' })); setReloadKey(k => k + 1) }
   // refresh: fetch again but keep showing the current data until the answer arrives
-  const refresh = () => setReloadKey(k => k + 1)
+  const refresh = useCallback(() => setReloadKey(k => k + 1), [])
   return { data: current ? state.data : null, previous: state.last, error: current ? state.error : '', loading: !current, reload, refresh }
 }
 

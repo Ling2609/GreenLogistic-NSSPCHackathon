@@ -39,6 +39,7 @@ class Dataset:
     vehicles: pd.DataFrame
     source: str = "sample"
     hubs: pd.DataFrame | None = None  # candidate collection hubs; None means derive them from demand
+    fuel_price_rm: float | None = None  # today's diesel price, when one is set in the app
     extra_orders: list = field(default_factory=list)
 
     @property

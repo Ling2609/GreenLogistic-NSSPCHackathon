@@ -277,4 +277,5 @@ def compare(data: Dataset, scenario: Scenario) -> dict:
     savings = {o: {k: round(base[k] - s[k], 2) for k in ("cost_rm", "co2_kg", "km", "trucks")} for o, s in summaries.items()}
     best = min(summaries, key=lambda o: summaries[o]["cost_rm"])
     return {"scenario": asdict(scenario), "options": summaries, "savings_vs_A": savings, "cheapest": best,
-            "hubs_opened": [h["hub_id"] for h in plans["C"]["hubs"]]}
+            "hubs_opened": [h["hub_id"] for h in plans["C"]["hubs"]],
+            "hub_names": [h.get("hub_name") or h["hub_id"] for h in plans["C"]["hubs"]]}

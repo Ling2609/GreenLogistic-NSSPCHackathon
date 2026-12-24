@@ -2,9 +2,9 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ClipboardList, Send, CheckCheck, Printer, Truck, Undo2 } from 'lucide-react'
 import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
-import { Page, Card, ErrorBox, Spinner } from './ui'
+import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { can, useAuth } from './auth'
-import { optionNames, runStatus, rm, num } from './theme'
+import { optionNames, optionHints, runStatus, rm, num, dayName, today } from './theme'
 
 const legLabel = { direct: 'Delivery', linehaul: 'Farms to hub', lastmile: 'Hub to customers' }
 const nextStep = { PLANNED: ['DISPATCHED', 'Send out'], DISPATCHED: ['COMPLETED', 'Mark delivered'] }
@@ -24,8 +24,9 @@ function tooLate(runs) {
   const late = new Set()
   for (const r of runs) {
     if (r.status === 'COMPLETED' || !r.truck_id) continue
-    if (r.status === 'PLANNED' && r.leave_within_h != null && r.leave_within_h >= 0 && (busy[r.truck_id] || 0) > r.leave_within_h) late.add(r.id)
-    busy[r.truck_id] = (busy[r.truck_id] || 0) + r.hours
+    const slot = `${r.truck_id} ${r.for_day}` // tomorrow's runs don't wait for today's
+    if (r.status === 'PLANNED' && r.leave_within_h != null && r.leave_within_h >= 0 && (busy[slot] || 0) > r.leave_within_h) late.add(r.id)
+    busy[slot] = (busy[slot] || 0) + r.hours
   }
   return late
 }
@@ -66,7 +67,7 @@ function Step({ n, title, state, children }) {
 function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table table-cards">
         <thead>
           <tr><th>Run</th><th>What</th><th>From</th><th>Stops</th><th>Truck</th><th className="num">Boxes</th><th className="num">km</th><th className="num">Leave within</th><th>Status</th><th><span className="sr-only">Action</span></th></tr>
         </thead>
@@ -77,21 +78,21 @@ function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
             return (
               <tr key={r.id}>
                 <td><strong>{r.run_code}</strong></td>
-                <td>{legLabel[r.leg]}<div className="small muted">{r.destination_name}</div></td>
-                <td>{r.leg === 'linehaul' ? r.pickups.map(p => p.name).join(', ') : r.origin_name}</td>
-                <td className="stops-cell">{r.stops.map(s => s.name).join(', ')}</td>
-                <td><TruckCell run={r} fleet={manager ? fleet : null} busy={busy === r.id} onPick={onPick} /></td>
-                <td className="num">{num(r.boxes)}</td>
-                <td className="num">{num(r.km)}</td>
-                <td className="num">{r.status !== 'PLANNED' || r.leave_within_h == null ? <span className="muted">-</span>
+                <td data-label="What">{legLabel[r.leg]}<div className="small muted">{r.destination_name}</div></td>
+                <td data-label="From">{r.leg === 'linehaul' ? r.pickups.map(p => p.name).join(', ') : r.origin_name}</td>
+                <td className="stops-cell" data-label="Stops">{r.stops.map(s => s.name).join(', ')}</td>
+                <td data-label="Truck"><TruckCell run={r} fleet={manager ? fleet : null} busy={busy === r.id} onPick={onPick} /></td>
+                <td className="num" data-label="Boxes">{num(r.boxes)}</td>
+                <td className="num" data-label="km">{num(r.km)}</td>
+                <td className="num" data-label="Leave within">{r.status !== 'PLANNED' || r.leave_within_h == null ? <span className="muted">-</span>
                   : r.leave_within_h < 0 ? <span className="pill is-bad">Will be late</span> : `${num(r.leave_within_h)} h`}
                   {late.has(r.id) && <div className="small is-bad-text late-note">{r.truck_id} is back too late</div>}</td>
-                <td>
+                <td data-label="Status" className="card-first">
                   <span className={`pill ${runStatus[r.status][1]}`}>{runStatus[r.status][0]}</span>
                   {r.status === 'DISPATCHED' && r.stops.length > 1 && <div className="small muted">{done} of {r.stops.length} stops</div>}
                   {failed.map((s, i) => <div key={i} className="small is-bad-text">{s.name}: {s.reason}</div>)}
                 </td>
-                <td>{manager && nextStep[r.status] && (
+                <td className="row-actions">{manager && nextStep[r.status] && (
                   <button type="button" className="btn btn-quiet btn-sm no-print" disabled={busy === r.id || (r.status === 'PLANNED' && !r.truck_id)} aria-busy={busy === r.id} onClick={() => onAdvance(r)}>
                     {busy === r.id && <Spinner />} {r.status === 'DISPATCHED' && r.leg === 'linehaul' ? 'Mark arrived' : nextStep[r.status][1]}
                   </button>
@@ -114,8 +115,10 @@ export default function BoardPage() {
   const orders = useApi('/api/orders')
   const trucks = useApi('/api/trucks')
   const catalog = useApi('/api/catalog')
+  const [pickedDay, setDay] = useState('')
+  const day = pickedDay && pickedDay >= today() ? pickedDay : today()
   const [previewKey, setPreviewKey] = useState(0)
-  const preview = useApi(manager ? `/api/dispatch/preview?k=${previewKey}` : null)
+  const preview = useApi(manager ? `/api/dispatch/preview?day=${day}&k=${previewKey}` : null)
   const [option, setOption] = useState(null)
   const [busy, setBusy] = useState(null)
   const [status, setStatus] = useState(null)
@@ -157,9 +160,9 @@ export default function BoardPage() {
   }, 'confirm')
 
   const dispatch = () => run(async () => {
-    const p = await apiFetch('/api/dispatch', jsonBody('POST', { option: chosen, scenario: 'S0' }))
+    const p = await apiFetch('/api/dispatch', jsonBody('POST', { option: chosen, scenario: 'S0', day }))
     const noTruck = p.runs.filter(r => !r.truck_id).length
-    setStatus({ ok: !noTruck, text: `Plan ${p.id} is ready: ${p.runs.length} truck runs.${noTruck ? ` ${noTruck} ${noTruck === 1 ? 'run has' : 'runs have'} no truck of the right type. Pick another truck in the table below, or add one on the Fleet page.` : ' Send each run out when the truck leaves.'}` })
+    setStatus({ ok: !noTruck, text: `Plan ${p.id} is ready${day === today() ? '' : ` for ${dayName(day)}`}: ${p.runs.length} truck runs.${noTruck ? ` ${noTruck} ${noTruck === 1 ? 'run has' : 'runs have'} no truck of the right type. Pick another truck in the table below, or add one on the Fleet page.` : ' Send each run out when the truck leaves.'}` })
     setOption(null)
   }, 'dispatch')
 
@@ -173,7 +176,7 @@ export default function BoardPage() {
     }, 'undo')
   }
   const sendAll = () => {
-    if (!window.confirm(`Send out every run that can leave now? Their orders show as on the road.`)) return
+    if (!window.confirm(`${planLater ? `This plan is for ${dayName(plan.for_day)}. ` : ''}Send out every run that can leave now? Their orders show as on the road.`)) return
     run(async () => {
       const r = await apiFetch(`/api/dispatch/${plan.id}/send`, { method: 'POST' })
       setStatus({
@@ -184,7 +187,10 @@ export default function BoardPage() {
   }
 
   const pending = counts.PENDING || 0
-  const confirmed = counts.CONFIRMED || 0
+  const allConfirmed = (orders.data || orders.previous || []).filter(o => o.status === 'CONFIRMED')
+  const confirmed = allConfirmed.filter(o => !o.deliver_on || o.deliver_on <= day).length
+  const later = allConfirmed.length - confirmed
+  const planLater = plan?.for_day && plan.for_day > today()
   const stepState = (n) => {
     if (n === 1) return pending ? 'now' : 'done'
     if (n === 2) return confirmed ? 'now' : (plan ? 'done' : 'later')
@@ -208,16 +214,22 @@ export default function BoardPage() {
                 : <p className="muted">Nothing waiting. New orders appear on <Link to="/orders">Orders</Link>.</p>}
             </Step>
             <Step n={2} title="Plan the trucks" state={stepState(2)}>
+              {allConfirmed.length > 0 && (
+                <div className="field plan-day">
+                  <label htmlFor="plan-day">Trucks leave on</label>
+                  <input id="plan-day" type="date" className="input" min={today()} value={day} onChange={e => { setDay(e.target.value); setOption(null) }} />
+                </div>
+              )}
               {confirmed ? (
                 <>
-                  <p>{confirmed} confirmed {confirmed === 1 ? 'order' : 'orders'} to plan. Pick how to send them:</p>
+                  <p>{confirmed} confirmed {confirmed === 1 ? 'order' : 'orders'} to plan{later > 0 && `, and ${later} more for later days`}. Pick how to send them:</p>
                   <div className="option-picks" role="radiogroup" aria-label="Distribution option">
                     {['A', 'B', 'C'].map(o => {
                       const s = preview.data?.options?.[o]
                       return (
                         <button key={o} type="button" role="radio" aria-checked={chosen === o} className="option-pick" onClick={() => setOption(o)}>
                           <span className="option-pick-name">{o}. {optionNames[o]}{best === o && <span className="pill is-ok">Cheapest</span>}</span>
-                          <span className="small muted">{s ? `${rm(s.cost_rm)}, ${s.trucks} truck runs${s.unserved_boxes ? `, ${num(s.unserved_boxes)} boxes short` : ''}` : (preview.loading ? 'Working it out…' : '')}</span>
+                          <span className="small muted">{optionHints[o]}. {s ? `${rm(s.cost_rm)}, ${s.trucks} truck runs${s.unserved_boxes ? `, ${num(s.unserved_boxes)} boxes short` : ''}` : (preview.loading ? 'Working it out…' : '')}</span>
                         </button>
                       )
                     })}
@@ -226,7 +238,7 @@ export default function BoardPage() {
                     {busy === 'dispatch' ? <Spinner /> : <Send size={17} aria-hidden="true" />} {busy === 'dispatch' ? 'Planning…' : `Plan ${confirmed} orders with ${optionNames[chosen].toLowerCase()}`}
                   </button>
                 </>
-              ) : <p className="muted">{plan ? 'Every confirmed order is on a plan.' : 'Confirm some orders first.'}</p>}
+              ) : <p className="muted">{later ? `Nothing to plan for ${dayName(day)}. ${later} confirmed ${later === 1 ? 'order is' : 'orders are'} for later days: pick a later day to plan ahead.` : plan ? 'Every confirmed order is on a plan.' : 'Confirm some orders first.'}</p>}
             </Step>
             <Step n={3} title="Send trucks out" state={stepState(3)}>
               {waiting.length || rolling.length ? (
@@ -241,7 +253,7 @@ export default function BoardPage() {
               ) : <p className="muted">{plan ? 'All runs on this plan are done.' : 'Runs show here once you plan.'}</p>}
             </Step>
           </ol>
-          {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ marginTop: 14 }}>{status.text}</div>}
+          <Notice status={status} style={{ marginTop: 14 }} />
           {noTrucks > 0 && (
             <div className="notice is-warn" style={{ marginTop: 14 }}>
               <span>{noTrucks} {noTrucks === 1 ? 'run has' : 'runs have'} no truck. Pick one in the table, or free one up on <Link to="/fleet">Fleet</Link>.</span>
@@ -268,7 +280,7 @@ export default function BoardPage() {
       {latest.error && <ErrorBox message={latest.error} onRetry={latest.reload} />}
       {!plan && !latest.loading && !latest.error && <Card><p className="muted" style={{ margin: 0 }}>No truck plan yet.</p></Card>}
       {plan && (
-        <Card flush title={`Plan ${plan.id}: ${optionNames[plan.option]}`}
+        <Card flush title={`Plan ${plan.id}: ${optionNames[plan.option]}${planLater ? `, for ${dayName(plan.for_day)}` : ''}`}
           aside={<span className="plan-aside">{new Date(plan.created_at).toLocaleString()}, {rm(plan.summary.cost_rm)}, {plan.runs.length} runs
             <button type="button" className="btn btn-quiet btn-sm no-print" onClick={() => window.print()}><Printer size={14} aria-hidden="true" /> Print run sheet</button>
             {manager && untouched && <button type="button" className="btn btn-quiet btn-sm no-print" disabled={busy === 'undo'} aria-busy={busy === 'undo'} onClick={undo}><Undo2 size={14} aria-hidden="true" /> Undo plan</button>}</span>}>

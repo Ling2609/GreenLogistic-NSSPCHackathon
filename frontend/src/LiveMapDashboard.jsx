@@ -93,7 +93,7 @@ function LiveMapDashboard() {
             <Stat label="Truck trips" value={num(summary.trucks)} hint="per week" />
             <Stat label="Distance" value={`${num(summary.km)} km`} hint={`${num(summary.fuel_l)} L diesel`} />
             <Stat label="CO2" value={`${num(summary.co2_kg / 1000, 1)} t`} hint="per week" />
-            <Stat label="On time" value={`${summary.on_time_pct}%`} hint={`${num(summary.spoiled_boxes, 1)} boxes spoiled`} />
+            <Stat label="On time" value={`${summary.on_time_pct}%`} hint={`If every run has a truck free. ${num(summary.spoiled_boxes, 1)} boxes spoiled`} />
             <Stat span tone={summary.unserved_boxes ? 'warn' : undefined} label="Boxes delivered"
               value={num(summary.boxes)}
               hint={summary.unserved_boxes ? `${num(summary.unserved_boxes)} boxes short. The list is under the map.` : 'Every order is covered.'} />

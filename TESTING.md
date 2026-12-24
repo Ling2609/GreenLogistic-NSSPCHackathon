@@ -5,11 +5,12 @@ Every kind of test the project has, how to run it, and the latest results.
 | Kind | What it checks | Where | Run it |
 | --- | --- | --- | --- |
 | Unit | Planning engine on its own: allocation, costs, milk runs, hubs, scenarios, route solvers, OSRM distances with a fake server | `tests/test_engine.py`, `test_hubs.py`, `test_routing.py` | `python -m pytest tests/test_engine.py tests/test_hubs.py tests/test_routing.py` |
-| Integration | API and database together: imports, migrations, sign-in, orders, dispatch, driver stops, customers, farm supply, farm and hub views | `tests/test_api.py`, `test_db.py`, `test_auth.py`, `test_lifecycle.py`, `test_usability.py`, `test_operations.py` (days that go wrong, hub check-in, reports, forecast, upgrading an older database) | `python -m pytest` |
+| Integration | API and database together: imports, migrations, sign-in, orders, dispatch, driver stops, customers, farm supply, farm and hub views | `tests/test_api.py`, `test_db.py`, `test_auth.py`, `test_lifecycle.py`, `test_usability.py`, `test_operations.py` (days that go wrong, hub check-in, reports, forecast, upgrading an older database), `test_real_use.py` (delivery days, changing orders, data typed in, the first account, taps sent late by a phone) | `python -m pytest` |
 | Security | Every endpoint against every role (and signed out), buyers limited to their own shop, no password hashes in answers, sign-in throttling, tampered tokens, SQL and script injection text, bad input, non-workbook uploads | `tests/test_security.py` | `python -m pytest tests/test_security.py` |
 | Performance | Each screen answers within its time budget for one person; repeat plans come from the cache and are recomputed after a change | `tests/test_performance.py` | `python -m pytest tests/test_performance.py` |
 | Load | Many people using the API at once, with realistic actions per role | `tests/load/load_test.py` | start the API, then `python tests/load/load_test.py --users 20 --seconds 30` |
 | System / end-to-end | A whole working day in a real browser against a real API and database: buyer orders, dispatcher adds a customer, takes an order, confirms and plans, farm packs and changes supply, driver delivers stop by stop, dispatcher sees it delivered, password change and reset | `frontend/e2e/01-day.spec.js` | `cd frontend && npm run e2e` |
+| End-to-end, exceptions and real use | A failed stop, undoing a plan, reports; setting up a farm and product, planning ahead, a driver finishing a run with the connection cut and the app reopened, order status visible on a phone | `frontend/e2e/04-exceptions.spec.js`, `05-real-use.spec.js` | `npm run e2e` |
 | Responsive | Every role's screens on a phone (412 px) and a tablet (820 px): nothing wider than the screen, navigation reachable | `frontend/e2e/02-responsive.spec.js` | `npm run e2e` |
 | Accessibility | axe-core audit (WCAG 2.1 A and AA) of every screen for every role; no serious or critical issues allowed. Keyboard-only sign-in | `frontend/e2e/03-accessibility.spec.js` | `npm run e2e` |
 | Static checks | ESLint (React hooks rules included) and a production build | `frontend/eslint.config.js` | `cd frontend && npm run lint && npm run build` |
@@ -17,14 +18,17 @@ Every kind of test the project has, how to run it, and the latest results.
 
 `npm run e2e` starts its own API on port 8765 with a fresh SQLite database and the sample data, and the built dashboard on port 4173. Set `PYTHON` to the Python that has `requirements.txt` installed.
 
-## Latest results (23 December 2026)
+## Latest results (24 December 2026)
 
 | Kind | Result |
 | --- | --- |
-| Unit, integration, security, performance | 99 passed. The operations tests also passed on PostgreSQL 16 |
-| Browser: system, responsive, accessibility | 27 passed |
+| Unit, integration, security, performance | 111 passed. The operations and real-use tests also passed on PostgreSQL 16 |
+| Browser: all five files | 31 passed, in two parallel groups |
 | Lint and build | Clean |
-| Load: 20 people at once for 30 s, about 27 requests a second | 0 errors in 838 requests. p95 under 2 s for every request type, including Option C hub plans |
+| Load (23 December, not repeated since): 20 people at once for 30 s, about 27 requests a second | 0 errors in 838 requests. p95 under 2 s for every request type, including Option C hub plans |
+| Nightly backup script | Run against PostgreSQL 16: writes a readable copy, removes old ones only after that, and keeps the last good copy when the database can't be reached |
+| First start | Setup code, first account and **Start empty** done once by hand in a browser |
+| Not run | The Docker Compose stack itself, including Caddy: only its configuration was checked |
 | Backup and restore | The README's `pg_dump` and `pg_restore` options brought back every order and account |
 
 ## Problems the tests found, now fixed
@@ -39,3 +43,8 @@ Every kind of test the project has, how to run it, and the latest results.
 | CI (end-to-end) | A request arriving while the data was reloading got the old data, so a customer just added was sometimes missing from the order form (failed about one run in two) | Reloads are counted; a request waits for a reload in progress, and a change made during a reload triggers one more. Two regression tests |
 | End-to-end | After a driver's last stop, the run correctly moved to the completed list; the test assumed it stayed | Test fixed to expect it |
 | End-to-end | When one truck of a split order failed to deliver, the order stayed "On the road" until the other truck arrived, so nobody was told | The failed boxes become their own "Not delivered" order at once |
+| Self-test on a phone | Order status and **Try again** were off the right edge, and a finished run vanished without a word | Tables become cards on a phone; the driver is told the run is finished and what's next |
+| End-to-end (phone) | Links in the phone menu had no name for a screen reader | Named in full |
+| End-to-end (offline) | The saved app didn't open without signal, because the server's `Vary` header made the copy look like a different file | The copy is matched by address only |
+| End-to-end (offline) | After the signal came back, the first try could fail and the next was 20 seconds away | Tries again every 8 seconds while something waits |
+| Migration test | Undoing a migration on SQLite deleted the runs along with the old plans table | Columns are dropped in place |

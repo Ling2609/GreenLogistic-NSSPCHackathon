@@ -12,3 +12,4 @@ data/*.db
 # Docker
 .env
 osrm/
+backups/

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Users, UserPlus } from 'lucide-react'
 import { apiFetch, useApi } from './api'
-import { Page, Card, ErrorBox, Spinner } from './ui'
+import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { roleNames, useAuth } from './auth'
 
 const empty = { email: '', name: '', role: 'buyer', password: '', farm_id: '', hub_id: '', customer_id: '' }
@@ -93,23 +93,23 @@ export default function AccountsPage() {
           <div className="field"><label htmlFor="u-pw">Starting password</label><input id="u-pw" className="input" type="password" minLength={8} required autoComplete="new-password" value={form.password} onChange={set('password')} /></div>
           <div className="form-actions">
             <button type="submit" className="btn" disabled={busy} aria-busy={busy}>{busy ? <Spinner /> : <UserPlus size={17} aria-hidden="true" />} {busy ? 'Creating…' : 'Create account'}</button>
-            {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`}>{status.text}</div>}
+            <Notice status={status} />
           </div>
         </form>
       </Card>
       <Card flush title="Everyone who can sign in" aside={users.data ? `${users.data.length} accounts` : null}>
         {users.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={users.error} onRetry={users.reload} /></div> : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table-cards">
               <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Linked to</th><th>Status</th><th></th></tr></thead>
               <tbody>
                 {users.data?.map(u => (
                   <tr key={u.id}>
                     <td><strong>{u.name}</strong></td>
-                    <td>{u.email}</td>
-                    <td>{roleNames[u.role]}</td>
-                    <td>{(u.farm_id || u.hub_id || u.customer_id) ? (names[u.farm_id || u.hub_id || u.customer_id] || u.farm_id || u.hub_id || u.customer_id) : <span className="muted">None</span>}</td>
-                    <td><span className={`pill ${u.active ? 'is-ok' : 'is-bad'}`}>{u.active ? 'Active' : 'Turned off'}</span></td>
+                    <td data-label="Email">{u.email}</td>
+                    <td data-label="Role">{roleNames[u.role]}</td>
+                    <td data-label="Linked to">{(u.farm_id || u.hub_id || u.customer_id) ? (names[u.farm_id || u.hub_id || u.customer_id] || u.farm_id || u.hub_id || u.customer_id) : <span className="muted">None</span>}</td>
+                    <td data-label="Status"><span className={`pill ${u.active ? 'is-ok' : 'is-bad'}`}>{u.active ? 'Active' : 'Turned off'}</span></td>
                     <td className="row-actions">
                       <button type="button" className="btn btn-quiet btn-sm" onClick={() => resetPassword(u)}>Reset password</button>
                       {u.id !== me.id && <button type="button" className="btn btn-quiet btn-sm" onClick={() => toggle(u)}>{u.active ? 'Turn off' : 'Turn on'}</button>}
