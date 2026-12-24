@@ -23,6 +23,22 @@ npm install
 npm run dev                      # http://localhost:5173
 ```
 
+## Host it for free
+
+[Render](https://render.com/docs/free) runs the app and [Neon](https://neon.com/docs/introduction/plans) keeps the database, both on their free plans. `render.yaml` holds the settings.
+
+1. Sign up at [neon.com](https://neon.com) and create a project. Pick Singapore if it is offered. Press **Connect** and copy the connection string, which starts with `postgresql://`. It contains the password, so don't share it.
+2. Open [this link](https://render.com/deploy?repo=https://github.com/Ling2609/GreenLogistic-NSSPCHackathon), sign up, and paste the string as `DATABASE_URL`. Press **Apply** and wait for the first build.
+3. On Render, open the service's **Logs** and find the setup code. Open the app's address and create your dispatcher account with it.
+4. On **Setup**, press **Start empty**, or keep the sample data to show people around.
+
+What free means (checked December 2026):
+
+- The app sleeps after 15 minutes without visitors, and the next person waits about a minute. Drivers who have opened the app before can still use **My runs** meanwhile.
+- It gets a tenth of a processor. Planning a day of 54 orders takes about 10 seconds at that speed, and **What-if** a minute or more.
+- Neon keeps 1 GB and can go back 6 hours. That isn't a backup, so save one yourself each week: `docker run --rm postgres:18-alpine pg_dump -Fc "<connection string>" > greenlogistics.dump`.
+- Render advises against free services for production. It suits a demo or a trial with one co-op. For daily work, use a server that stays on, with the Docker setup below.
+
 ## Deploy with Docker
 
 One command starts PostgreSQL, the API and the dashboard (nginx, which also passes `/api` to the API):
@@ -188,6 +204,7 @@ npx playwright install chromium && npm run e2e     # browser: a whole day, phone
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /api/health` | For the host's health check; doesn't touch the database |
 | `GET /api/status` | Whether data loaded, and from where |
 | `GET /api/scenarios` | Preset scenarios and options |
 | `GET /api/catalog` | Products, customers, regions, farms, vehicle types |

@@ -1,0 +1,16 @@
+# Free hosting on Render, with a free Neon database. Steps: README, "Host it for free".
+services:
+  - type: web
+    name: greenlogistics
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./deploy/free.Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        sync: false # paste the Neon connection string when Render asks
+      - key: GREENLOGISTICS_DEMO_USERS
+        value: "0"
