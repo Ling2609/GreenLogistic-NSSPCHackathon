@@ -49,3 +49,4 @@ Every kind of test the project has, how to run it, and the latest results.
 | End-to-end (offline) | The saved app didn't open without signal, because the server's `Vary` header made the copy look like a different file | The copy is matched by address only |
 | End-to-end (offline) | After the signal came back, the first try could fail and the next was 20 seconds away | Tries again every 8 seconds while something waits |
 | Migration test | Undoing a migration on SQLite deleted the runs along with the old plans table | Columns are dropped in place |
+| CI (end-to-end) | Typing a diesel price before the saved one had loaded mixed the two numbers, and **Save price** did nothing | The box opens once the saved price is in. Before: 4 to 8 of 60 quick saves lost; after: 0 of 120 |

@@ -253,7 +253,8 @@ function DieselCard() {
       <form className="diesel-form" onSubmit={save}>
         <div className="field">
           <label htmlFor="diesel">RM a litre</label>
-          <input id="diesel" className="input" type="number" required min="0.01" max="50" step="0.01" inputMode="decimal"
+          {/* Locked until the saved price is in, or it would land in the middle of what someone is typing */}
+          <input id="diesel" className="input" type="number" required disabled={!saved.data} min="0.01" max="50" step="0.01" inputMode="decimal"
             value={price ?? saved.data?.fuel_price_rm ?? ''} onChange={e => setPrice(e.target.value)} />
         </div>
         <button type="submit" className="btn" disabled={busy || price === null} aria-busy={busy}>{busy ? <Spinner /> : <Save size={17} aria-hidden="true" />} Save price</button>
