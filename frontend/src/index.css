@@ -593,3 +593,6 @@ a:hover { color: var(--leaf); }
   .table-cards td.row-actions:empty { display: none; }
   .table-cards .row-actions .btn { min-height: 44px; flex: 1; margin: 0; }
 }
+
+.repeat-field { grid-column: 1 / -1; }
+.login .chips { margin-bottom: 18px; }

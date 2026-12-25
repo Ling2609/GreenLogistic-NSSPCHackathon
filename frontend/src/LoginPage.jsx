@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { LogIn } from 'lucide-react'
 import { apiFetch, jsonBody, setToken } from './api'
 import { Spinner } from './ui'
+import LanguagePicker from './LanguagePicker'
+import { t } from './i18n'
 
 const demo = [
   ['dispatcher@demo.local', 'Dispatcher'],
@@ -52,10 +54,11 @@ export default function LoginPage({ onSignedIn }) {
           </svg>
           GreenLogistics
         </div>
-        <h1>{setup ? 'Set up GreenLogistics' : 'Sign in'}</h1>
+        <h1>{setup ? 'Set up GreenLogistics' : t('Sign in')}</h1>
         <p className="muted small" style={{ margin: '4px 0 18px' }}>
-          {setup ? 'Create the first dispatcher account. You add everyone else from inside.' : 'Plan deliveries from highland farms to customers.'}
+          {setup ? 'Create the first dispatcher account. You add everyone else from inside.' : t('Plan deliveries from highland farms to customers.')}
         </p>
+        {!setup && <LanguagePicker />}
         {setup && <>
           <div className="field" style={{ marginBottom: 14 }}>
             <label htmlFor="setup-code">Setup code</label>
@@ -68,19 +71,19 @@ export default function LoginPage({ onSignedIn }) {
           </div>
         </>}
         <div className="field" style={{ marginBottom: 14 }}>
-          <label htmlFor="login-email">Email</label>
+          <label htmlFor="login-email">{t('Email')}</label>
           <input id="login-email" className="input" type="email" autoComplete="username" autoFocus required value={email} onChange={e => setEmail(e.target.value)} />
         </div>
         <div className="field" style={{ marginBottom: 18 }}>
-          <label htmlFor="login-pw">Password</label>
+          <label htmlFor="login-pw">{t('Password')}</label>
           <input id="login-pw" className="input" type="password" autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 8 : undefined} required value={password} onChange={e => setPassword(e.target.value)} />
         </div>
         <button type="submit" className="btn" style={{ width: '100%' }} disabled={busy} aria-busy={busy}>
-          {busy ? <Spinner /> : <LogIn size={17} aria-hidden="true" />} {setup ? (busy ? 'Creating account…' : 'Create account') : busy ? 'Signing in…' : 'Sign in'}
+          {busy ? <Spinner /> : <LogIn size={17} aria-hidden="true" />} {setup ? (busy ? 'Creating account…' : 'Create account') : busy ? t('Signing in…') : t('Sign in')}
         </button>
-        {error && <div role="alert" className="notice is-bad" style={{ marginTop: 14 }}>{error}</div>}
+        {error && <div role="alert" className="notice is-bad" style={{ marginTop: 14 }}>{t(error)}</div>}
         {setup ? <p className="small muted" style={{ margin: '14px 0 0' }}>Use at least 8 characters for the password.</p>
-          : <p className="small muted" style={{ margin: '14px 0 0' }}>Forgot your password? Ask your dispatcher to set a new one.</p>}
+          : <p className="small muted" style={{ margin: '14px 0 0' }}>{t('Forgot your password? Ask your dispatcher to set a new one.')}</p>}
         {showDemo && <details className="login-demo">
           <summary>Demo accounts</summary>
           <p className="small muted">Password for all of them: <code>greenlogistics</code>. Turn these off before real use.</p>

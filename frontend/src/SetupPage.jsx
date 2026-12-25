@@ -6,6 +6,7 @@ import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { mapColors, num } from './theme'
 import PlacePicker from './PlacePicker'
 import ImportCard from './ImportCard'
+import BackupCard from './BackupCard'
 
 const place = [
   { key: 'state', label: 'State', max: 60, optional: true, placeholder: 'Pahang' },
@@ -278,6 +279,7 @@ export default function SetupPage() {
       <ListEditor key={`${kind}-${version}`} kind={kind} />
       {kind === 'vehicle-types' && <DieselCard />}
       <ImportCard onImported={() => setVersion(v => v + 1)} />
+      <BackupCard />
     </Page>
   )
 }

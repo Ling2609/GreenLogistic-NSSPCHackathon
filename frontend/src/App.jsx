@@ -19,6 +19,7 @@ import { apiFetch, getToken, setToken } from './api'
 import { readQueue } from './driverQueue'
 import { AuthContext, useAuth, roleNames, can } from './auth'
 import { Spinner } from './ui'
+import { setLanguageRole, t, useLanguage } from './i18n'
 
 // Each page and who sees it. The first page someone can see is their home.
 const isRole = (...roles) => (u) => roles.includes(u.role)
@@ -62,10 +63,10 @@ function Sidebar() {
   const main = all.length > 5 ? all.slice(0, 4) : all
   const rest = all.slice(main.length)
   const link = ({ to, label, short, icon: Icon }) => (
-    <NavLink key={to} to={to} end aria-label={label} onClick={() => setMore(false)} className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={collapsed ? label : undefined}>
+    <NavLink key={to} to={to} end aria-label={t(label)} onClick={() => setMore(false)} className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={collapsed ? t(label) : undefined}>
       <Icon size={19} aria-hidden="true" />
-      <span className="nav-text">{label}</span>
-      <span className="nav-short" aria-hidden="true">{short || label}</span>
+      <span className="nav-text">{t(label)}</span>
+      <span className="nav-short" aria-hidden="true">{t(short || label)}</span>
     </NavLink>
   )
   useEffect(() => {
@@ -89,11 +90,11 @@ function Sidebar() {
           <PanelLeftOpen size={18} />
         </button>
       )}
-      <nav className="nav" aria-label="Main">
+      <nav className="nav" aria-label={t('Main')}>
         {main.map(link)}
         {rest.length > 0 && <>
           <button type="button" className={`nav-link nav-more ${rest.some(p => p.to === pathname) ? 'is-active' : ''}`} aria-expanded={more} aria-controls="nav-rest" onClick={() => setMore(!more)}>
-            <Ellipsis size={19} aria-hidden="true" /> More
+            <Ellipsis size={19} aria-hidden="true" /> {t('More')}
           </button>
           <div id="nav-rest" className={`nav-rest ${more ? 'is-open' : ''}`}>{rest.map(link)}</div>
         </>}
@@ -101,9 +102,9 @@ function Sidebar() {
       <div className="sidebar-user">
         <div className="sidebar-foot">
           <strong>{user.name}</strong>
-          <span>{roleNames[user.role]}</span>
+          <span>{t(roleNames[user.role])}</span>
         </div>
-        <button type="button" className="btn btn-icon" onClick={signOut} aria-label="Sign out" title="Sign out">
+        <button type="button" className="btn btn-icon" onClick={signOut} aria-label={t('Sign out')} title={t('Sign out')}>
           <LogOut size={18} />
         </button>
       </div>
@@ -139,6 +140,7 @@ const savedUser = () => {
 }
 
 function App() {
+  const lang = useLanguage() // a new language draws every page again
   // undefined: still checking a saved session; null: signed out
   const [user, setUser] = useState(getToken() ? undefined : null)
 
@@ -150,6 +152,7 @@ function App() {
       setUser(known || null)
     })
   }, [user])
+  useEffect(() => { setLanguageRole(user ? user.role : null) }, [user])
   useEffect(() => {
     if (user) localStorage.setItem(USER_KEY, JSON.stringify(user))
     else if (user === null) localStorage.removeItem(USER_KEY)
@@ -163,19 +166,19 @@ function App() {
 
   const signOut = () => {
     const unsent = readQueue(user.id).length
-    if (unsent && !window.confirm(`${unsent} ${unsent === 1 ? "delivery update hasn't" : "delivery updates haven't"} been sent yet. They stay on this phone and are sent the next time you sign in here. Sign out anyway?`)) return
+    if (unsent && !window.confirm(t("{n} {n:delivery update hasn't|delivery updates haven't} been sent yet. They stay on this phone and are sent the next time you sign in here. Sign out anyway?", { n: unsent }))) return
     apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
     setToken(null)
     setUser(null)
   }
 
-  if (user === undefined) return <div className="login"><div className="map-loading"><Spinner /> Checking your session…</div></div>
+  if (user === undefined) return <div className="login"><div className="map-loading"><Spinner /> {t('Checking your session…')}</div></div>
   if (user === null) return <LoginPage onSignedIn={setUser} />
 
   return (
     <AuthContext.Provider value={{ user, signOut }}>
       <Router>
-        <div className="shell">
+        <div className="shell" key={lang}>
           <Sidebar />
           <Screens />
         </div>

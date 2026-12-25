@@ -60,11 +60,12 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
     last_id = session.scalar(select(func.max(m.Order.id))) or 0
     manual = [
         {c.name: getattr(o, c.name) for c in m.Order.__table__.columns}
-        for o in session.scalars(select(m.Order).where(or_(m.Order.source == "manual", m.Order.status == "DELIVERED")))
+        for o in session.scalars(select(m.Order).where(or_(m.Order.source != "import", m.Order.status == "DELIVERED")))
     ]
+    repeats = [{c.name: getattr(r, c.name) for c in m.RepeatOrder.__table__.columns} for r in session.scalars(select(m.RepeatOrder))]
     manual_customers = {
         c.customer_id: {k: getattr(c, k) for k in _columns(m.Customer)}
-        for c in session.scalars(select(m.Customer).where(m.Customer.customer_id.in_({o["customer_id"] for o in manual})))
+        for c in session.scalars(select(m.Customer).where(m.Customer.customer_id.in_({o["customer_id"] for o in manual + repeats})))
     }
     trucks = [{c: getattr(t, c) for c in ("truck_id", "vehicle_type_id", "base", "driver_id", "status")}
               for t in session.scalars(select(m.Truck))]
@@ -99,7 +100,7 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
     counts["orders"] = len(demand)
 
     kept = 0
-    for o in manual:
+    for model, o in [(m.Order, o) for o in manual] + [(m.RepeatOrder, r) for r in repeats]:
         if o["sku_id"] not in products:
             continue
         if o["customer_id"] not in customers:
@@ -108,8 +109,8 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
                 continue
             session.add(m.Customer(**saved))
             customers.add(o["customer_id"])
-        session.add(m.Order(**o))
-        kept += o["source"] == "manual"
+        session.add(model(**o))
+        kept += model is m.Order and o["source"] != "import"
     counts["manual_orders_kept"] = kept
 
     vehicle_types = set(data.vehicles["vehicle_type_id"])
@@ -131,7 +132,7 @@ def clear_all(session: Session) -> dict:
     data = load_from_db(session)
     none = {a: getattr(data, a).iloc[0:0] for a in ("farms", "products", "farm_products", "customers", "demand")}
     data = Dataset(**none, vehicles=data.vehicles, source="own")
-    for model in (m.DispatchRun, m.DispatchPlan, m.Order):
+    for model in (m.DispatchRun, m.DispatchPlan, m.Order, m.RepeatOrder):
         session.execute(delete(model))
     linked = [u.id for u in session.scalars(select(m.User).where(m.User.role.in_(("farm_manager", "hub_operator", "buyer"))))]
     session.execute(update(m.User).where(m.User.id.in_(linked)).values(active=False, farm_id=None, hub_id=None, customer_id=None))

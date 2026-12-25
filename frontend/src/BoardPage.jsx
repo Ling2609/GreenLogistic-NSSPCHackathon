@@ -115,6 +115,7 @@ export default function BoardPage() {
   const orders = useApi('/api/orders')
   const trucks = useApi('/api/trucks')
   const catalog = useApi('/api/catalog')
+  const settings = useApi(manager ? '/api/settings' : null)
   const [pickedDay, setDay] = useState('')
   const day = pickedDay && pickedDay >= today() ? pickedDay : today()
   const [previewKey, setPreviewKey] = useState(0)
@@ -262,6 +263,11 @@ export default function BoardPage() {
           {late.size > 0 && (
             <div className="notice is-warn" style={{ marginTop: 14 }}>
               <span>{late.size} {late.size === 1 ? 'run' : 'runs'} would arrive late because the truck has other runs first. Pick a freer truck, or add one on <Link to="/fleet">Fleet</Link>.</span>
+            </div>
+          )}
+          {settings.data?.backup_due && (
+            <div className="notice is-warn" style={{ marginTop: 14 }}>
+              <span>{settings.data.last_backup_at ? 'The last backup is more than a week old.' : 'Nothing is backed up yet.'} Download one on <Link to="/setup">Setup</Link>, so a server problem can't lose your orders.</span>
             </div>
           )}
           {counts.FAILED > 0 && (

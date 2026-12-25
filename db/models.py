@@ -95,7 +95,8 @@ class VehicleType(Base):
 
 
 class Order(Base):
-    """One order line. Imported Demand rows have source 'import'; orders typed into the app have 'manual'."""
+    """One order line. Imported Demand rows have source 'import'; orders typed into the app have
+    'manual', and those added from a repeat order 'repeat'."""
     __tablename__ = "orders"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.customer_id", ondelete="CASCADE"), index=True)
@@ -108,6 +109,21 @@ class Order(Base):
     note: Mapped[str | None] = mapped_column(String(255))  # why it wasn't supplied or delivered
     deliver_on: Mapped[date | None] = mapped_column(Date)  # None: on the next plan
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RepeatOrder(Base):
+    """A shop's usual order: the same boxes on the same weekdays, until someone pauses it."""
+    __tablename__ = "repeat_orders"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.customer_id", ondelete="CASCADE"), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("products.sku_id", ondelete="CASCADE"))
+    boxes: Mapped[float] = mapped_column(Float)
+    cold: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_lead_time_h: Mapped[float] = mapped_column(Float, default=48)
+    weekdays: Mapped[list] = mapped_column(JSON, default=list)  # 0 is Monday
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    added_until: Mapped[date | None] = mapped_column(Date)  # orders exist for its days up to and including this one
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

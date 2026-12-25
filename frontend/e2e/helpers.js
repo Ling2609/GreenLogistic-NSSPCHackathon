@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test'
+import AxeBuilder from '@axe-core/playwright'
 
 export const PASSWORD = 'greenlogistics'
 
@@ -23,4 +24,16 @@ export function watchErrors(page) {
     if (m.type() === 'error' && !/Failed to load resource|ERR_TUNNEL|ERR_NAME|basemaps/i.test(m.text())) errors.push(m.text())
   })
   return errors
+}
+
+// Accessibility audit (WCAG 2.1 A and AA) of the page as it is now
+export async function audit(page, where) {
+  // Let entrance animations finish so colours are measured as people see them
+  await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => {}))))
+  const result = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .exclude('.leaflet-container') // the map library's own markup
+    .analyze()
+  const serious = result.violations.filter(v => ['serious', 'critical'].includes(v.impact))
+  expect(serious.map(v => `${where}: ${v.id} ${v.help}: ${v.nodes.map(n => `${n.target.join(' ')} ${n.failureSummary.split('\n').slice(1).join(' ')}`).join(' | ')}`)).toEqual([])
 }

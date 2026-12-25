@@ -36,7 +36,7 @@ What free means (checked December 2026):
 
 - The app sleeps after 15 minutes without visitors, and the next person waits about a minute. Drivers who have opened the app before can still use **My runs** meanwhile.
 - It gets a tenth of a processor. Planning a day of 54 orders takes about 10 seconds at that speed, and **What-if** a minute or more.
-- Neon keeps 1 GB and can go back 6 hours. That isn't a backup, so save one yourself each week: `docker run --rm postgres:18-alpine pg_dump -Fc "<connection string>" > greenlogistics.dump`.
+- Neon keeps 1 GB and can go back 6 hours. That isn't a backup, so press **Download backup** on **Setup** each week. **Today's dispatch** reminds you when the last one is over a week old.
 - Render advises against free services for production. It suits a demo or a trial with one co-op. For daily work, use a server that stays on, with the Docker setup below.
 
 ## Deploy with Docker
@@ -74,7 +74,9 @@ WEB_PORT=127.0.0.1:8080     # so nobody reaches the unencrypted port from outsid
 
 ### Back up and restore
 
-Everything is in the PostgreSQL database. The `backup` service saves a copy to `./backups` when it starts and every night at 2 am Malaysia time, and keeps 14 days (`BACKUP_KEEP_DAYS`). `docker compose logs backup` shows the last one. Copy that folder to another machine regularly: a backup on the same disk doesn't survive the disk.
+**Setup** has **Download backup** and **Restore a backup**, for any database. The file holds everything, including names, email addresses and password hashes, so keep it private. Restoring replaces everything, downloads what was there first, and signs everyone out. It also moves the app to another host: download there, restore here.
+
+With Docker there are nightly copies too. Everything is in the PostgreSQL database. The `backup` service saves a copy to `./backups` when it starts and every night at 2 am Malaysia time, and keeps 14 days (`BACKUP_KEEP_DAYS`). `docker compose logs backup` shows the last one. Copy that folder to another machine regularly: a backup on the same disk doesn't survive the disk.
 
 To restore, stop the API, load the file, and start it again:
 
@@ -139,6 +141,14 @@ Orders move from **Waiting to confirm** to **Confirmed**, **On a truck plan**, *
 ### Orders for a later day
 
 An order can carry a **delivery day**. It is the day its truck leaves, and the order stays off every plan before that day. Orders without one go on the next plan. On **Today's dispatch**, pick another day under **Trucks leave on** to plan ahead. Each day has its own farm supply. An order whose day has passed shows as **Overdue** and goes on the next plan.
+
+### Orders that repeat
+
+In the order form, pick days under **Repeat every week on** and the order joins the list by itself, 2 days ahead, on those days. The dispatcher still confirms each one. Under **Repeat orders**, pause, restart or remove it; orders already on the list stay. Buyers can do this for their own shop. Orders are added when someone opens the app; days on which nobody did are skipped, not added late.
+
+### Bahasa Melayu
+
+Drivers, farm managers and hub operators can pick **Bahasa Melayu** on the sign-in page or under **My account**. It covers signing in, the menu, **My runs**, **My farm**, **My hub** and **My account**. The other pages, and most error messages from the server, are in English. The wording is in `frontend/src/ms.js` and hasn't been checked by a native speaker yet.
 
 ### Drivers without signal
 
@@ -219,6 +229,8 @@ npx playwright install chromium && npm run e2e     # browser: a whole day, phone
 | `GET /api/dispatch/preview?day=2026-12-25` | What each option would cost for the confirmed orders due that day |
 | `GET/POST /api/setup/{farms,products,hubs,vehicle-types}`, `PUT .../{id}` | Farms, products, hubs and vehicle costs (vehicle types can only be changed) |
 | `GET/PUT /api/settings` | The diesel price |
+| `GET/POST /api/repeat-orders`, `PATCH/DELETE /api/repeat-orders/{id}` | Orders that repeat on chosen weekdays (0 is Monday) |
+| `GET /api/backup`, `POST /api/restore` | Everything in one file; put it back (`confirm=RESTORE`) |
 | `POST /api/auth/setup` | Create the first dispatcher, with the setup code from the server log |
 | `POST /api/import/blank` | Remove all planning data to start empty (`{"confirm": "CLEAR"}`) |
 | `DELETE /api/dispatch/{id}` | Undo a plan before any truck leaves |

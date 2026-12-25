@@ -5,11 +5,12 @@ import secrets
 import tempfile
 import threading
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -26,6 +27,7 @@ from db import auth
 from db import lifecycle
 from db import reports
 from db import masterdata
+from db import backup, repeats
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -508,9 +510,36 @@ def get_compare_all(user=Depends(allow(*PLANNERS))):
     return {"results": [compare(data, s) for s in _presets()]}
 
 
+_repeats_lock = threading.Lock()
+_repeats_done = None  # the day repeat orders were last filled in
+
+
+def add_repeat_orders():
+    """Fill in the next days' repeat orders, once a day and after a repeat order changes."""
+    global _repeats_done
+    today = models.today()
+    if _repeats_done == today or Session is None:
+        return
+    with _repeats_lock:
+        if _repeats_done == today:
+            return
+        with Session() as session:
+            added = repeats.add_due(session, today)
+        _repeats_done = today
+    if added:
+        reload_data()
+
+
+def _repeats_changed():
+    global _repeats_done
+    _repeats_done = None
+    add_repeat_orders()
+
+
 @app.get("/api/orders")
 def get_orders(user=Depends(current_user)):
     """Buyers see their own orders; everyone else sees all of them."""
+    add_repeat_orders()
     require_data()
     with Session() as session:
         q = (session.query(models.Order, models.Customer.state, models.Customer.customer_name, models.Product.sku_name)
@@ -573,6 +602,87 @@ def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))
     return out
 
 
+class RepeatIn(BaseModel):
+    customer_id: str = Field(default="", max_length=40)  # buyers always order for their own shop
+    sku_id: str = Field(min_length=1, max_length=40)
+    boxes: int = Field(gt=0, le=100000)
+    cold: bool = False
+    max_lead_time_h: float = Field(default=48, gt=0, le=720)
+    weekdays: list[int] = Field(min_length=1, max_length=7)  # 0 is Monday
+
+
+class RepeatEdit(BaseModel):
+    boxes: Optional[int] = Field(default=None, gt=0, le=100000)
+    weekdays: Optional[list[int]] = Field(default=None, min_length=1, max_length=7)
+    active: Optional[bool] = None
+
+
+def _weekdays(days: list[int]) -> list[int]:
+    if any(not 0 <= d <= 6 for d in days):
+        raise HTTPException(status_code=422, detail="Pick weekdays from Monday (0) to Sunday (6).")
+    return sorted(set(days))
+
+
+def _own_repeat(session, repeat_id: int, user):
+    row = session.get(models.RepeatOrder, repeat_id)
+    if row is None or (user.role == "buyer" and row.customer_id != user.customer_id):
+        raise HTTPException(status_code=404, detail="No such repeat order.")
+    return row
+
+
+@app.get("/api/repeat-orders")
+def list_repeats(user=Depends(allow("dispatcher", "buyer"))):
+    with Session() as session:
+        q = session.query(models.RepeatOrder)
+        if user.role == "buyer":
+            q = q.filter(models.RepeatOrder.customer_id == user.customer_id)
+        names = lifecycle.place_names(session)
+        return [repeats.as_dict(r, names) for r in q.order_by(models.RepeatOrder.id)]
+
+
+@app.post("/api/repeat-orders")
+def add_repeat(body: RepeatIn, user=Depends(allow("dispatcher", "buyer"))):
+    """The same order every week on chosen weekdays. It joins the order list two days ahead, waiting to be confirmed."""
+    days = _weekdays(body.weekdays)
+    with Session() as session:
+        customer = session.get(models.Customer, (user.customer_id or "") if user.role == "buyer" else body.customer_id.strip().upper())
+        product = session.get(models.Product, body.sku_id.strip().upper())
+        if customer is None:
+            raise HTTPException(status_code=422, detail="Your account isn't linked to a customer yet. Ask a dispatcher."
+                                if user.role == "buyer" else "Choose a customer from the list.")
+        if product is None:
+            raise HTTPException(status_code=422, detail="Choose a product from the list.")
+        row = models.RepeatOrder(customer_id=customer.customer_id, sku_id=product.sku_id, boxes=body.boxes, weekdays=days,
+                                 cold=body.cold or bool(product.cold_required), max_lead_time_h=body.max_lead_time_h)
+        session.add(row)
+        session.commit()
+        out = repeats.as_dict(row, lifecycle.place_names(session))
+    _repeats_changed()
+    return out
+
+
+@app.patch("/api/repeat-orders/{repeat_id}")
+def edit_repeat(repeat_id: int, body: RepeatEdit, user=Depends(allow("dispatcher", "buyer"))):
+    """Change the boxes or days, pause or restart. Orders already on the list stay as they are."""
+    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "weekdays" in changes:
+        changes["weekdays"] = _weekdays(changes["weekdays"])
+    with Session() as session:
+        row = _own_repeat(session, repeat_id, user)
+        repeats.change(session, row, changes)
+        out = repeats.as_dict(row, lifecycle.place_names(session))
+    _repeats_changed()
+    return out
+
+
+@app.delete("/api/repeat-orders/{repeat_id}")
+def delete_repeat(repeat_id: int, user=Depends(allow("dispatcher", "buyer"))):
+    with Session() as session:
+        session.delete(_own_repeat(session, repeat_id, user))
+        session.commit()
+    return {"message": "Repeat order removed. Orders already on the list stay; cancel them there if you don't want them."}
+
+
 class StatusChange(BaseModel):
     status: str
     at: Optional[datetime] = None  # when it happened, if a phone without signal reports it later
@@ -629,6 +739,7 @@ def change_order(order_id: int, body: StatusChange, user=Depends(allow("dispatch
 
 @app.post("/api/orders/confirm-pending")
 def confirm_pending(user=Depends(allow("dispatcher"))):
+    add_repeat_orders()
     require_data()
     with Session() as session:
         n = lifecycle.confirm_pending(session)
@@ -1078,7 +1189,49 @@ class Settings(BaseModel):
 @app.get("/api/settings")
 def get_settings(user=Depends(allow("dispatcher"))):
     with Session() as session:
-        return {"fuel_price_rm": masterdata.fuel_price(session)}
+        last = session.get(models.Setting, backup.LAST_KEY)
+        real_use = session.query(models.DispatchRun).filter(models.DispatchRun.status == "COMPLETED").first() is not None
+        old = last is None or models.utcnow() - datetime.fromisoformat(last.value) > timedelta(days=7)
+        nightly = os.getenv("GREENLOGISTICS_BACKUPS", "") == "nightly"
+        return {"fuel_price_rm": masterdata.fuel_price(session), "last_backup_at": last.value if last else None,
+                "nightly_backups": nightly, "backup_due": old and real_use and not nightly}
+
+
+@app.get("/api/backup")
+def download_backup(user=Depends(allow("dispatcher"))):
+    """Everything in one file: data, orders, plans and accounts. Keep it private."""
+    with Session() as session:
+        content = backup.save(session)
+    name = f"greenlogistics-{datetime.now(models.MYT):%Y-%m-%d-%H%M}.backup"
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+@app.post("/api/restore")
+async def restore_backup(file: UploadFile = File(...), confirm: str = Form(max_length=20), user=Depends(allow("dispatcher"))):
+    """Replace everything with a backup, accounts included. Everyone is signed out."""
+    global _repeats_done
+    if confirm.strip().upper() != "RESTORE":
+        raise HTTPException(status_code=422, detail="Nothing was changed. Type RESTORE to confirm.")
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="The backup is over 20 MB.")
+
+    def work():
+        demo = os.getenv("GREENLOGISTICS_DEMO_USERS", "1") != "0"
+        data = backup.read(content)
+        with Session() as session:
+            backup.restore(session, data, demo_allowed=demo)
+            if not demo:
+                auth.turn_off_demo_users(session)
+        return data
+    try:
+        data = await run_in_threadpool(work)
+    except backup.BackupError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    _repeats_done = None
+    reload_data()
+    return {"message": f"Restored the backup made {models.aware(datetime.fromisoformat(data['made_at'])).astimezone(models.MYT):%d %b %Y, %H:%M}. Sign in again."}
 
 
 @app.put("/api/settings")
