@@ -104,3 +104,20 @@ def test_a_change_made_during_a_reload_is_not_lost(client, monkeypatch):
     main.require_data()
     main.require_data()
     assert len(calls) == 2, "the change made mid-load triggers one more reload"
+
+
+def test_orders_stay_quick_while_someone_compares_scenarios(client):
+    """Regression: with What-if open, every other page waited about four seconds instead of 20 ms."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    busy = [threading.Thread(target=client.get, args=(p,)) for p in ("/api/compare/all", "/api/sweep?param=demand_mult")]
+    for t in busy:
+        t.start()
+    time.sleep(0.2)
+    with ThreadPoolExecutor(1) as pool:
+        waits = sorted(pool.map(lambda _: timed(client, "/api/orders"), range(5)))
+    assert any(t.is_alive() for t in busy), "the comparison finished too soon to prove anything"
+    for t in busy:
+        t.join()
+    assert waits[2] < 1500, waits

@@ -47,7 +47,7 @@ export default function TrendsCard({ scenarioId }) {
           </div>
           <p className="chart-note">
             {firstHub
-              ? <>Hubs start to pay once {p.label.toLowerCase()} reaches {p.fmt(firstHub.value)}: the planner opens {firstHub.hubs_opened.join(', ')}. Before that, Option C is the same as milk runs.</>
+              ? <>Hubs start to pay once {p.label.toLowerCase()} reaches {p.fmt(firstHub.value)}: the planner opens {firstHub.hub_names.join(', ')}. Before that, Option C is the same as milk runs.</>
               : <>No hub saves money anywhere in this range, so Option C matches milk runs throughout.</>}
           </p>
         </>

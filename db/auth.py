@@ -40,17 +40,33 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def create_user(session: Session, *, email: str, name: str, role: str, password: str,
-                farm_id: str | None = None, hub_id: str | None = None, customer_id: str | None = None) -> m.User:
+LINKS = {"farm_manager": ("farm_id", m.Farm, "farm"), "hub_operator": ("hub_id", m.Hub, "hub"), "buyer": ("customer_id", m.Customer, "customer")}
+
+
+def link(session: Session, user: m.User, role: str, **ids) -> None:
+    """Give an account its role and the one farm, hub or customer that goes with it."""
     if role not in m.ROLES:
         raise ValueError(f"Role must be one of {', '.join(m.ROLES)}.")
+    user.role = role
+    user.farm_id = user.hub_id = user.customer_id = None
+    if role in LINKS:
+        column, model, word = LINKS[role]
+        place = (ids.get(column) or "").strip().upper()
+        if place:
+            if session.get(model, place) is None:
+                raise ValueError(f"There's no {word} {place}.")
+            setattr(user, column, place)
+
+
+def create_user(session: Session, *, email: str, name: str, role: str, password: str,
+                farm_id: str | None = None, hub_id: str | None = None, customer_id: str | None = None) -> m.User:
     if len(password) < 8:
         raise ValueError("Passwords need at least 8 characters.")
     email = email.strip().lower()
     if session.scalar(select(m.User).where(m.User.email == email)):
         raise ValueError(f"There's already an account for {email}.")
-    user = m.User(email=email, name=name.strip(), role=role, password_hash=hash_password(password),
-                  farm_id=farm_id, hub_id=hub_id, customer_id=customer_id.upper() if customer_id else None)
+    user = m.User(email=email, name=name.strip(), password_hash=hash_password(password))
+    link(session, user, role, farm_id=farm_id, hub_id=hub_id, customer_id=customer_id)
     session.add(user)
     session.commit()
     return user
@@ -91,9 +107,23 @@ DEMO_USERS = [
     dict(email="dispatcher@demo.local", name="Dispatch planner", role="dispatcher"),
     dict(email="farm@demo.local", name="Cameron farm manager", role="farm_manager", farm_id="F_CH01"),
     dict(email="hub@demo.local", name="Cameron hub operator", role="hub_operator", hub_id="H_CH"),
-    dict(email="buyer@demo.local", name="Buyer at C001", role="buyer", customer_id="C001"),
+    dict(email="buyer@demo.local", name="Demo buyer", role="buyer", customer_id="C001"),
     dict(email="driver@demo.local", name="Driver", role="driver"),
 ]
+
+
+def has_dispatcher(session: Session) -> bool:
+    return session.scalar(select(m.User).where(m.User.role == "dispatcher", m.User.active.is_(True)).limit(1)) is not None
+
+
+def turn_off_demo_users(session: Session) -> int:
+    """Demo accounts share a published password, so once they're switched off they must stop working for good."""
+    users = session.scalars(select(m.User).where(m.User.email.like("%@demo.local"), m.User.active.is_(True))).all()
+    for u in users:
+        u.active = False
+        session.execute(delete(m.AuthToken).where(m.AuthToken.user_id == u.id))
+    session.commit()
+    return len(users)
 
 
 def ensure_demo_users(session: Session) -> bool:

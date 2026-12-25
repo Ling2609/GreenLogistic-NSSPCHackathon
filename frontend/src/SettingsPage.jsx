@@ -65,7 +65,7 @@ function SettingsPage() {
             <select id="sim-scenario" className="input" value={scenarioId} onChange={e => pickScenario(e.target.value)}>
               {scenarios.map(s => <option key={s.id} value={s.id}>{s.id}: {s.name}</option>)}
             </select>
-            {base?.shock_location && <span className="small muted">Farms at {base.shock_location} lose supply.</span>}
+            {base?.shock_location && <span className="small muted">Some of its supply is lost.</span>}
           </div>
           {sliders.map(s => (
             <div key={s.key} className="field">
@@ -98,11 +98,11 @@ function SettingsPage() {
                 <Stat label="Cost per week" value={rm(s.cost_rm)} hint={`${rm(s.cost_per_box_rm)} a box`} />
                 <Stat label="Truck trips and CO2" value={`${num(s.trucks)} trips`} hint={`${num(s.co2_kg / 1000, 1)} t CO2, ${num(s.km)} km`} />
                 {o === 'C' && (
-                  <Stat label="Hubs" value={result.hubs_opened.length ? result.hubs_opened.join(', ') : 'None'}
+                  <Stat label="Hubs" value={result.hubs_opened.length ? result.hub_names.join(', ') : 'None'}
                     hint={s.hub_cost_rm ? `${rm(s.hub_cost_rm)} a week` : 'No hub saves money here'} />
                 )}
                 <Stat label="Service" tone={s.unserved_boxes ? 'warn' : undefined} value={`${s.on_time_pct}% on time`}
-                  hint={`${num(s.unserved_boxes)} boxes short, ${num(s.spoiled_boxes, 1)} spoiled`} />
+                  hint={`${num(s.unserved_boxes)} boxes short, ${num(s.spoiled_boxes, 1)} spoiled, if every run has a truck free`} />
               </div>
             </section>
           ))}
@@ -146,7 +146,7 @@ function SettingsPage() {
                     <td><strong>{r.scenario.id}</strong> {r.scenario.name}</td>
                     {Object.values(r.options).map((s, i) => <td key={i} className="num">{rm(s.cost_rm)}</td>)}
                     <td className="num">{num(Object.values(r.options)[0].unserved_boxes)}</td>
-                    <td>{r.hubs_opened.length ? r.hubs_opened.join(', ') : <span className="muted">None</span>}</td>
+                    <td>{r.hubs_opened.length ? r.hub_names.join(', ') : <span className="muted">None</span>}</td>
                     <td><strong style={{ color: optionColors[r.cheapest] }}>{optionNames[r.cheapest]}</strong></td>
                   </tr>
                 ))}
