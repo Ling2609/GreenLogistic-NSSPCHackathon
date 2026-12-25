@@ -33,10 +33,16 @@ def test_order_moves_from_pending_to_delivered(make):
     assert any(r["truck_id"] for r in plan["runs"])  # demo fleet handed out
     for r in plan["runs"]:
         assert d.patch(f"/api/runs/{r['id']}", json={"status": "COMPLETED"}).status_code == 422  # must dispatch first
-        assert d.patch(f"/api/runs/{r['id']}", json={"status": "DISPATCHED"}).status_code == 200
-    assert statuses(d) == {"DISPATCHED": 54}
-    for r in plan["runs"]:
-        d.patch(f"/api/runs/{r['id']}", json={"status": "COMPLETED"})
+    # Each truck goes out once at a time; its other runs wait for it to come back
+    first = d.post(f"/api/dispatch/{plan['id']}/send").json()
+    assert first["sent"] == len({r["truck_id"] for r in plan["runs"]}) and "still out" in first["held"][0]
+    assert set(statuses(d)) == {"PLANNED", "DISPATCHED"}
+    for _ in plan["runs"]:
+        for r in d.get("/api/runs/open").json():
+            if r["status"] == "DISPATCHED":
+                assert d.patch(f"/api/runs/{r['id']}", json={"status": "COMPLETED"}).status_code == 200
+        if not d.post(f"/api/dispatch/{plan['id']}/send").json()["sent"]:
+            break
     assert statuses(d) == {"DELIVERED": 54}
     assert d.get("/api/dispatch/latest").json()["id"] == plan["id"]
 
@@ -117,4 +123,6 @@ def test_driver_delivers_stop_by_stop(make):
     for i in range(1, len(run["stops"])):
         out = drv.post(f"{path}/{i}/delivered").json()
     assert out["status"] == "COMPLETED"  # last stop completes the run
-    assert drv.post(f"{path}/0/delivered").status_code == 422
+    again = drv.post(f"{path}/0/delivered")  # a phone that lost the answer sends the same tap again
+    assert again.status_code == 200 and again.json() == out
+    assert drv.post(f"{path}/0/failed", json={"reason": "Shop was closed"}).status_code == 422  # but it can't change the outcome

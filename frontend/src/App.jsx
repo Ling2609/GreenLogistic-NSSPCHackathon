@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom'
-import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList, Sprout, Warehouse, Store, KeyRound } from 'lucide-react'
+import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList, Sprout, Warehouse, Store, KeyRound, ChartNoAxesColumn, Wrench, Ellipsis } from 'lucide-react'
 
 import LiveMapDashboard from './LiveMapDashboard'
 import OrdersPage from './OrdersPage'
@@ -12,10 +12,14 @@ import DriverPage from './DriverPage'
 import LoginPage from './LoginPage'
 import CustomersPage from './CustomersPage'
 import SitePage from './SitePage'
+import ReportsPage from './ReportsPage'
+import SetupPage from './SetupPage'
 import AccountPage from './AccountPage'
 import { apiFetch, getToken, setToken } from './api'
+import { readQueue } from './driverQueue'
 import { AuthContext, useAuth, roleNames, can } from './auth'
 import { Spinner } from './ui'
+import { setLanguageRole, t, useLanguage } from './i18n'
 
 // Each page and who sees it. The first page someone can see is their home.
 const isRole = (...roles) => (u) => roles.includes(u.role)
@@ -29,6 +33,8 @@ const pages = [
   { to: '/orders', label: 'Orders', icon: PackageSearch, element: <OrdersPage />, show: isRole('dispatcher', 'farm_manager', 'hub_operator') },
   { to: '/customers', label: 'Customers', short: 'Shops', icon: Store, element: <CustomersPage />, show: can.manage },
   { to: '/fleet', label: 'Fleet', icon: Truck, element: <FleetPage />, show: can.manage },
+  { to: '/setup', label: 'Setup', icon: Wrench, element: <SetupPage />, show: can.manage },
+  { to: '/reports', label: 'Reports', icon: ChartNoAxesColumn, element: <ReportsPage />, show: can.manage },
   { to: '/settings', label: 'What-if', icon: SlidersHorizontal, element: <SettingsPage />, show: can.plan },
   { to: '/accounts', label: 'Accounts', short: 'People', icon: Users, element: <AccountsPage />, show: can.manage },
   { to: '/account', label: 'My account', short: 'Me', icon: KeyRound, element: <AccountPage />, show: () => true },
@@ -50,6 +56,25 @@ function Logo() {
 function Sidebar() {
   const { user, signOut } = useAuth()
   const [collapsed, setCollapsed] = useState(false)
+  // A phone fits four pages in the bar; the rest open from More
+  const [more, setMore] = useState(false)
+  const { pathname } = useLocation()
+  const all = pagesFor(user)
+  const main = all.length > 5 ? all.slice(0, 4) : all
+  const rest = all.slice(main.length)
+  const link = ({ to, label, short, icon: Icon }) => (
+    <NavLink key={to} to={to} end aria-label={t(label)} onClick={() => setMore(false)} className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={collapsed ? t(label) : undefined}>
+      <Icon size={19} aria-hidden="true" />
+      <span className="nav-text">{t(label)}</span>
+      <span className="nav-short" aria-hidden="true">{t(short || label)}</span>
+    </NavLink>
+  )
+  useEffect(() => {
+    if (!more) return undefined
+    const close = (e) => { if (e.key === 'Escape') setMore(false) }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [more])
   return (
     <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''}`}>
       <div className="brand">
@@ -65,21 +90,21 @@ function Sidebar() {
           <PanelLeftOpen size={18} />
         </button>
       )}
-      <nav className="nav" aria-label="Main">
-        {pagesFor(user).map(({ to, label, short, icon: Icon }) => (
-          <NavLink key={to} to={to} end className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={collapsed ? label : undefined}>
-            <Icon size={19} aria-hidden="true" />
-            <span className="nav-text">{label}</span>
-            <span className="nav-short" aria-hidden="true">{short || label}</span>
-          </NavLink>
-        ))}
+      <nav className="nav" aria-label={t('Main')}>
+        {main.map(link)}
+        {rest.length > 0 && <>
+          <button type="button" className={`nav-link nav-more ${rest.some(p => p.to === pathname) ? 'is-active' : ''}`} aria-expanded={more} aria-controls="nav-rest" onClick={() => setMore(!more)}>
+            <Ellipsis size={19} aria-hidden="true" /> {t('More')}
+          </button>
+          <div id="nav-rest" className={`nav-rest ${more ? 'is-open' : ''}`}>{rest.map(link)}</div>
+        </>}
       </nav>
       <div className="sidebar-user">
         <div className="sidebar-foot">
           <strong>{user.name}</strong>
-          <span>{roleNames[user.role]}</span>
+          <span>{t(roleNames[user.role])}</span>
         </div>
-        <button type="button" className="btn btn-icon" onClick={signOut} aria-label="Sign out" title="Sign out">
+        <button type="button" className="btn btn-icon" onClick={signOut} aria-label={t('Sign out')} title={t('Sign out')}>
           <LogOut size={18} />
         </button>
       </div>
@@ -104,13 +129,33 @@ function Screens() {
   )
 }
 
+// Who was signed in last, so the app opens without signal. The server still checks every request.
+const USER_KEY = 'gl-user'
+const savedUser = () => {
+  try {
+    return JSON.parse(localStorage.getItem(USER_KEY))
+  } catch {
+    return null
+  }
+}
+
 function App() {
+  const lang = useLanguage() // a new language draws every page again
   // undefined: still checking a saved session; null: signed out
   const [user, setUser] = useState(getToken() ? undefined : null)
 
   useEffect(() => {
     if (user !== undefined) return
-    apiFetch('/api/auth/me').then(setUser).catch(() => { setToken(null); setUser(null) })
+    apiFetch('/api/auth/me').then(setUser).catch(err => {
+      const known = err.status !== 401 && savedUser() // no answer from the server isn't a reason to sign out
+      if (!known) setToken(null)
+      setUser(known || null)
+    })
+  }, [user])
+  useEffect(() => { setLanguageRole(user ? user.role : null) }, [user])
+  useEffect(() => {
+    if (user) localStorage.setItem(USER_KEY, JSON.stringify(user))
+    else if (user === null) localStorage.removeItem(USER_KEY)
   }, [user])
 
   useEffect(() => {
@@ -120,18 +165,20 @@ function App() {
   }, [])
 
   const signOut = () => {
+    const unsent = readQueue(user.id).length
+    if (unsent && !window.confirm(t("{n} {n:delivery update hasn't|delivery updates haven't} been sent yet. They stay on this phone and are sent the next time you sign in here. Sign out anyway?", { n: unsent }))) return
     apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
     setToken(null)
     setUser(null)
   }
 
-  if (user === undefined) return <div className="login"><div className="map-loading"><Spinner /> Checking your session…</div></div>
+  if (user === undefined) return <div className="login"><div className="map-loading"><Spinner /> {t('Checking your session…')}</div></div>
   if (user === null) return <LoginPage onSignedIn={setUser} />
 
   return (
     <AuthContext.Provider value={{ user, signOut }}>
       <Router>
-        <div className="shell">
+        <div className="shell" key={lang}>
           <Sidebar />
           <Screens />
         </div>

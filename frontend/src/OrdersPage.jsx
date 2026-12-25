@@ -1,24 +1,39 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus, PackageSearch, Search } from 'lucide-react'
-import { apiFetch, useApi } from './api'
-import { Page, Card, ErrorBox, Spinner } from './ui'
-import { orderStatus } from './theme'
+import { Plus, PackageSearch, Pencil, Save, Search } from 'lucide-react'
+import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
+import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
+import { orderStatus, clock, dayTime, dayName, today } from './theme'
 import ImportCard from './ImportCard'
+import RepeatOrders from './RepeatOrders'
+import { weekdays } from './weekdays'
 import { can, useAuth } from './auth'
 
-const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lead_time_h: '48' }
+const emptyForm = { customer_id: '', sku_id: '', boxes: '', cold: false, max_lead_time_h: '48', deliver_on: '', repeat: [] }
+const EDITABLE = ['PENDING', 'CONFIRMED', 'UNSERVED', 'FAILED']
 
 // Filter tabs: what a dispatcher usually looks for, in the order the work happens
 const views = [
-  ['open', 'Open', s => ['PENDING', 'CONFIRMED', 'PLANNED', 'DISPATCHED', 'UNSERVED'].includes(s)],
+  ['open', 'Open', s => ['PENDING', 'CONFIRMED', 'PLANNED', 'DISPATCHED', 'UNSERVED', 'FAILED'].includes(s)],
   ['PENDING', 'Waiting to confirm', s => s === 'PENDING'],
   ['CONFIRMED', 'Confirmed', s => s === 'CONFIRMED'],
   ['moving', 'Planned or on the road', s => s === 'PLANNED' || s === 'DISPATCHED'],
-  ['UNSERVED', 'No supply', s => s === 'UNSERVED'],
+  ['attention', 'Needs attention', s => s === 'UNSERVED' || s === 'FAILED'],
   ['done', 'Delivered or cancelled', s => s === 'DELIVERED' || s === 'CANCELLED'],
   ['all', 'All', () => true],
 ]
+
+// One line under the status: where the boxes are, when they come, or why they didn't
+function whereIs(o) {
+  if (o.status === 'DELIVERED') return o.delivered_at ? dayTime(o.delivered_at) : ''
+  if (o.status === 'FAILED' || o.status === 'UNSERVED') return o.note || ''
+  const t = o.tracking
+  if (!t) return ''
+  if (t.eta) return new Date(t.eta) < new Date() ? 'Due any time now' : `Expected around ${new Date(t.eta).toDateString() === new Date().toDateString() ? clock(t.eta) : dayTime(t.eta)}`
+  if (t.stage === 'TO_HUB') return 'On its way to the hub'
+  if (t.stage === 'AT_HUB') return 'At the hub, leaving next'
+  return t.truck_id ? `Truck ${t.truck_id}, not left yet` : 'Waiting for a truck'
+}
 
 function OrdersPage() {
   const { user } = useAuth()
@@ -26,12 +41,15 @@ function OrdersPage() {
   const manager = can.manage(user)
   const catalog = useApi('/api/catalog')
   const orders = useApi('/api/orders')
+  const repeats = useApi(can.order(user) ? '/api/repeat-orders' : null)
   const [form, setForm] = useState(emptyForm)
   const [status, setStatus] = useState(null) // { ok, text }
+  const [editing, setEditing] = useState(null) // the order being changed
   const [sending, setSending] = useState(false)
   const [view, setView] = useState('open')
   const [query, setQuery] = useState('')
   const [rowBusy, setRowBusy] = useState(null)
+  useAutoRefresh(orders.refresh)
 
   const products = catalog.data?.products || []
   const customers = catalog.data?.customers || []
@@ -43,7 +61,7 @@ function OrdersPage() {
   const shown = useMemo(() => {
     const keep = views.find(v => v[0] === view)[2]
     const q = query.trim().toLowerCase()
-    return list.filter(o => keep(o.status) && (!q || [o.customer_name, o.customer_id, o.sku_name, o.state]
+    return [...list].sort((a, b) => b.id - a.id).filter(o => keep(o.status) && (!q || [o.customer_name, o.customer_id, o.sku_name, o.state]
       .some(x => String(x || '').toLowerCase().includes(q))))
   }, [list, view, query])
   const countFor = (key) => list.filter(o => views.find(v => v[0] === key)[2](o.status)).length
@@ -66,13 +84,47 @@ function OrdersPage() {
       act(`/api/orders/${o.id}`, { status: 'CANCELLED' }, o.id)
     }
   }
+  const fill = (o, change) => {
+    setEditing(change ? o : null)
+    setForm({
+      customer_id: o.customer_id, sku_id: o.sku_id, boxes: String(Math.round(o.boxes)), cold: Boolean(o.cold_storage_requested),
+      max_lead_time_h: String(o.max_lead_time_h), deliver_on: (change && o.deliver_on) || '', repeat: [],
+    })
+    setStatus(null)
+    const box = document.getElementById('o-boxes')
+    box?.focus()
+    box?.scrollIntoView({ block: 'center' })
+  }
+  const stopEditing = () => { setEditing(null); setForm(emptyForm) }
   const pendingCount = countFor('PENDING')
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setSending(true)
     setStatus(null)
+    const deliver_on = form.deliver_on || null
     try {
+      if (editing) {
+        await apiFetch(`/api/orders/${editing.id}/details`, jsonBody('PATCH', {
+          boxes: parseInt(form.boxes, 10), cold: form.cold || mustBeCold, max_lead_time_h: parseFloat(form.max_lead_time_h), deliver_on,
+        }))
+        setStatus({ ok: true, text: `Order changed: ${form.boxes} boxes of ${editing.sku_name}${buyer ? '' : ` for ${editing.customer_name}`}${deliver_on ? `, for ${dayName(deliver_on)}` : ''}.` })
+        stopEditing()
+        orders.refresh()
+        return
+      }
+      const forWho = buyer ? '' : ` for ${customers.find(c => c.customer_id === form.customer_id)?.customer_name || form.customer_id}`
+      if (form.repeat.length) {
+        await apiFetch('/api/repeat-orders', jsonBody('POST', {
+          customer_id: form.customer_id, sku_id: form.sku_id, boxes: parseInt(form.boxes, 10), cold: form.cold || mustBeCold,
+          max_lead_time_h: parseFloat(form.max_lead_time_h), weekdays: form.repeat,
+        }))
+        setStatus({ ok: true, text: `${form.boxes} boxes of ${product?.sku_name || form.sku_id}${forWho} now ${form.repeat.length === 1 ? 'repeats' : 'repeat'} every ${form.repeat.length === 7 ? 'day' : form.repeat.map(d => weekdays[d]).join(', ')}. Each order joins the list 2 days ahead.` })
+        setForm({ ...emptyForm, customer_id: form.customer_id })
+        orders.refresh()
+        repeats.refresh()
+        return
+      }
       await apiFetch('/api/orders/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -82,10 +134,10 @@ function OrdersPage() {
           boxes: parseInt(form.boxes, 10),
           cold: form.cold || mustBeCold,
           max_lead_time_h: parseFloat(form.max_lead_time_h),
+          deliver_on,
         }),
       })
-      const who = buyer ? '' : ` for ${customers.find(c => c.customer_id === form.customer_id)?.customer_name || form.customer_id}`
-      setStatus({ ok: true, text: `Order added${who}: ${form.boxes} boxes of ${product?.sku_name || form.sku_id}.${manager ? ' Confirm it to put it on a truck plan.' : ' The dispatcher confirms it before it goes on a truck.'}` })
+      setStatus({ ok: true, text: `Order added${forWho}: ${form.boxes} boxes of ${product?.sku_name || form.sku_id}${deliver_on ? `, for ${dayName(deliver_on)}` : ''}.${manager ? ' Confirm it to put it on a truck plan.' : ' The dispatcher confirms it before it goes on a truck.'}` })
       setForm({ ...emptyForm, customer_id: form.customer_id })
       setView(buyer ? 'open' : 'PENDING')
       orders.refresh()
@@ -104,11 +156,11 @@ function OrdersPage() {
         ? `Orders for ${myName}. New orders are confirmed by the dispatcher and go on the next delivery plan.`
         : 'Every order the planner is working with. New orders wait for you to confirm them; only confirmed orders go on a truck plan.'}>
       {catalog.error && <ErrorBox title="Products and customers didn't load" message={catalog.error} onRetry={catalog.reload} />}
-      {can.order(user) && <Card title="Add an order">
+      {can.order(user) && <Card title={editing ? 'Change an order' : 'Add an order'}>
         <form onSubmit={handleSubmit} className="form-grid">
           {!buyer && <div className="field">
             <label htmlFor="o-cust">Customer</label>
-            <select id="o-cust" className="input" required value={form.customer_id} onChange={set('customer_id')}>
+            <select id="o-cust" className="input" required disabled={Boolean(editing)} value={form.customer_id} onChange={set('customer_id')}>
               <option value="">Choose a customer</option>
               {customers.map(c => <option key={c.customer_id} value={c.customer_id}>{c.customer_name}{c.state ? `, ${c.state}` : ''}</option>)}
             </select>
@@ -116,7 +168,7 @@ function OrdersPage() {
           </div>}
           <div className="field">
             <label htmlFor="o-sku">Product</label>
-            <select id="o-sku" className="input" required value={form.sku_id} onChange={set('sku_id')}>
+            <select id="o-sku" className="input" required disabled={Boolean(editing)} value={form.sku_id} onChange={set('sku_id')}>
               <option value="">Choose a product</option>
               {products.map(p => <option key={p.sku_id} value={p.sku_id}>{p.sku_name || p.sku_id}</option>)}
             </select>
@@ -124,6 +176,11 @@ function OrdersPage() {
           <div className="field">
             <label htmlFor="o-boxes">Boxes</label>
             <input id="o-boxes" className="input" required type="number" min="1" max="100000" step="1" inputMode="numeric" placeholder="40" value={form.boxes} onChange={set('boxes')} />
+          </div>
+          <div className="field">
+            <label htmlFor="o-day">Delivery day</label>
+            <input id="o-day" className="input" type="date" disabled={form.repeat.length > 0} min={editing?.deliver_on && editing.deliver_on < today() ? editing.deliver_on : today()} value={form.deliver_on} onChange={set('deliver_on')} />
+            <span className="small muted">{form.repeat.length ? 'Set by the repeat days.' : 'Leave empty for the next plan.'}</span>
           </div>
           <div className="field">
             <label htmlFor="o-lead">Deliver within (hours)</label>
@@ -136,18 +193,29 @@ function OrdersPage() {
             </label>
             {mustBeCold && <span className="small muted">{product.sku_name} always travels cold.</span>}
           </div>
+          {!editing && <div className="field repeat-field" role="group" aria-labelledby="o-repeat">
+            <span className="field-label" id="o-repeat">Repeat every week on</span>
+            <div className="chips">
+              {weekdays.map((name, d) => (
+                <button key={d} type="button" className="chip" aria-pressed={form.repeat.includes(d)}
+                  onClick={() => setForm({ ...form, deliver_on: '', repeat: form.repeat.includes(d) ? form.repeat.filter(x => x !== d) : [...form.repeat, d].sort() })}>{name}</button>
+              ))}
+            </div>
+            <span className="small muted">Pick no day for a one-time order.</span>
+          </div>}
           <div className="form-actions">
             <button type="submit" className="btn" disabled={sending} aria-busy={sending}>
-              {sending ? <Spinner /> : <Plus size={17} aria-hidden="true" />} {sending ? 'Adding order…' : 'Add order'}
+              {sending ? <Spinner /> : editing ? <Save size={17} aria-hidden="true" /> : <Plus size={17} aria-hidden="true" />} {editing ? 'Save changes' : sending ? 'Adding order…' : form.repeat.length ? 'Add repeat order' : 'Add order'}
             </button>
+            {editing && <button type="button" className="btn btn-quiet" onClick={stopEditing}>Cancel editing</button>}
           </div>
         </form>
       </Card>}
-      {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ marginBottom: 16 }}>{status.text}</div>}
+      <Notice status={status} style={{ marginBottom: 16 }} />
 
       {manager && pendingCount > 0 && (
         <div className="notice is-warn" style={{ marginBottom: 16, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <span>{pendingCount} {pendingCount === 1 ? 'order is' : 'orders are'} waiting to be confirmed. Only confirmed orders go on today's truck plan.</span>
+          <span>{pendingCount} {pendingCount === 1 ? 'order is' : 'orders are'} waiting to be confirmed. Only confirmed orders go on a truck plan.</span>
           <button type="button" className="btn" disabled={rowBusy === 'all'} aria-busy={rowBusy === 'all'} onClick={() => act('/api/orders/confirm-pending', null, 'all')}>
             {rowBusy === 'all' && <Spinner />} Confirm all {pendingCount}
           </button>
@@ -170,37 +238,44 @@ function OrdersPage() {
         </div>
         {orders.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={orders.error} onRetry={orders.reload} /></div> : (
           <div className="table-wrap" style={{ maxHeight: 560 }}>
-            <table className="table">
+            <table className="table table-cards">
               <thead>
-                <tr>{!buyer && <th>Customer</th>}<th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th className="num">Deliver within</th><th>Added</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr>
+                <tr>{!buyer && <th>Customer</th>}<th>Product</th><th className="num">Boxes</th><th>Cold chain</th><th>Delivery day</th><th className="num">Deliver within</th><th>Added</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
                 {!orders.data && !orders.previous && [0, 1, 2, 3].map(i => (
-                  <tr key={i}><td colSpan={8}><div className="skeleton" style={{ height: 18 }} /></td></tr>
+                  <tr key={i}><td colSpan={9}><div className="skeleton" style={{ height: 18 }} /></td></tr>
                 ))}
                 {(orders.data || orders.previous) && shown.length === 0 && (
-                  <tr><td colSpan={8} className="muted" style={{ padding: 22 }}>
-                    {list.length === 0 ? (buyer ? 'No orders yet. Add your first one above.' : 'No orders yet. Add one above or upload the workbook.') : 'No orders match. Try another tab or clear the search.'}
+                  <tr><td colSpan={9} className="muted" style={{ padding: 22 }}>
+                    {list.length === 0 ? (buyer ? 'No orders yet. Add your first one above.' : 'No orders yet. Add one above or upload a workbook.') : 'No orders match. Try another tab or clear the search.'}
                   </td></tr>
                 )}
                 {shown.map(o => (
                   <tr key={o.id}>
                     {!buyer && <td><strong>{o.customer_name}</strong><div className="small muted">{o.state}</div></td>}
                     <td>{o.sku_name}</td>
-                    <td className="num">{o.boxes}</td>
-                    <td>{o.cold_storage_requested ? <span className="pill is-cold">Refrigerated</span> : <span className="muted">No</span>}</td>
-                    <td className="num">{o.max_lead_time_h} h</td>
-                    <td>{o.source === 'manual' ? <span className="pill is-ok">In the app</span> : <span className="muted">Workbook</span>}</td>
-                    <td><span className={`pill ${orderStatus[o.status]?.[1] || 'is-amb'}`}>{orderStatus[o.status]?.[0] || o.status}</span></td>
+                    <td className="num" data-label="Boxes">{o.boxes}</td>
+                    <td data-label="Cold chain">{o.cold_storage_requested ? <span className="pill is-cold">Refrigerated</span> : <span className="muted">No</span>}</td>
+                    <td data-label="Delivery day">{o.deliver_on
+                      ? <span className={o.deliver_on < today() && EDITABLE.includes(o.status) ? 'is-bad-text' : ''}>{o.deliver_on < today() && EDITABLE.includes(o.status) ? 'Overdue, ' : ''}{dayName(o.deliver_on)}</span>
+                      : <span className="muted">Next plan</span>}</td>
+                    <td className="num" data-label="Deliver within">{o.max_lead_time_h} h</td>
+                    <td data-label="Added">{o.source === 'manual' ? <span className="pill is-ok">In the app</span> : o.source === 'repeat' ? <span className="pill is-cold">Repeat</span> : <span className="muted">Workbook</span>}</td>
+                    <td data-label="Status" className="card-first"><span className={`pill ${orderStatus[o.status]?.[1] || 'is-amb'}`}>{orderStatus[o.status]?.[0] || o.status}</span>{whereIs(o) && <div className="small muted order-where">{whereIs(o)}</div>}</td>
                     <td className="row-actions">
-                      {manager && ['PENDING', 'UNSERVED', 'CANCELLED'].includes(o.status) && (
+                      {manager && ['PENDING', 'UNSERVED', 'FAILED', 'CANCELLED'].includes(o.status) && (
                         <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => act(`/api/orders/${o.id}`, { status: 'CONFIRMED' }, o.id)}>
-                          {o.status === 'CANCELLED' ? 'Reopen' : 'Confirm'}
+                          {o.status === 'CANCELLED' ? 'Reopen' : o.status === 'FAILED' ? 'Try again' : 'Confirm'}
                         </button>
                       )}
-                      {((manager && ['PENDING', 'CONFIRMED', 'UNSERVED', 'PLANNED'].includes(o.status)) || (buyer && o.status === 'PENDING')) && (
+                      {((manager && EDITABLE.includes(o.status)) || (buyer && o.status === 'PENDING')) && (
+                        <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => fill(o, true)}><Pencil size={14} aria-hidden="true" /> Change</button>
+                      )}
+                      {((manager && ['PENDING', 'CONFIRMED', 'UNSERVED', 'FAILED', 'PLANNED'].includes(o.status)) || (buyer && o.status === 'PENDING')) && (
                         <button type="button" className="btn btn-quiet btn-sm" disabled={rowBusy === o.id} onClick={() => cancel(o)}>Cancel</button>
                       )}
+                      {buyer && o.status !== 'PENDING' && <button type="button" className="btn btn-quiet btn-sm" onClick={() => fill(o, false)}>Order again</button>}
                     </td>
                   </tr>
                 ))}
@@ -209,6 +284,7 @@ function OrdersPage() {
           </div>
         )}
       </Card>
+      {can.order(user) && <RepeatOrders list={repeats.data || repeats.previous || []} buyer={buyer} onStart={() => setStatus(null)} onChange={repeats.refresh} />}
       {manager && <ImportCard onImported={() => { catalog.reload(); orders.reload() }} />}
     </Page>
   )

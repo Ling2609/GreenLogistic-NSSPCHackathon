@@ -14,12 +14,19 @@ DEFAULT_URL = f"sqlite:///{os.path.join(BASE_DIR, 'data', 'greenlogistics.db')}"
 
 def database_url() -> str:
     url = os.getenv("DATABASE_URL", DEFAULT_URL)
-    # Heroku-style URLs use postgres://, SQLAlchemy wants postgresql://
-    return url.replace("postgres://", "postgresql://", 1) if url.startswith("postgres://") else url
+    # Hosts hand out postgres:// or postgresql:// addresses; name the driver this project installs
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
 
 
 def make_engine(url: str | None = None) -> Engine:
     url = url or database_url()
+    if url.startswith("postgresql+psycopg"):
+        # Free databases sleep when idle and drop connections, so check each one first. No prepared statements,
+        # because a connection pooler in front of the database can't keep them.
+        return create_engine(url, future=True, pool_pre_ping=True, connect_args={"prepare_threshold": None})
     engine = create_engine(url, future=True, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {})
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")

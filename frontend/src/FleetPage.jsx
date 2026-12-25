@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Truck, Plus } from 'lucide-react'
 import { apiFetch, useApi } from './api'
-import { Page, Card, ErrorBox, Spinner } from './ui'
+import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { can, useAuth } from './auth'
 import { optionColors, optionNames, rm, truckStatus } from './theme'
 import { GroupedBarChart } from './charts'
@@ -61,26 +61,26 @@ function TrucksCard({ vehicles }) {
           <div className="form-actions" style={{ gridColumn: 'auto', alignSelf: 'end' }}>
             <button type="submit" className="btn" disabled={busy === 'add'} aria-busy={busy === 'add'}>{busy === 'add' ? <Spinner /> : <Plus size={17} aria-hidden="true" />} Add truck</button>
           </div>
-          {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={{ gridColumn: '1 / -1' }}>{status.text}</div>}
+          <Notice status={status} style={{ gridColumn: '1 / -1' }} />
         </form>
       )}
       <div className="table-wrap">
-        <table className="table">
+        <table className="table table-cards">
           <thead><tr><th>Plate</th><th>Type</th><th>Driver</th><th>Status</th></tr></thead>
           <tbody>
             {trucks.data?.length === 0 && <tr><td colSpan={4} className="muted">No trucks yet. Add your first one above.</td></tr>}
             {trucks.data?.map(t => (
               <tr key={t.truck_id}>
                 <td><strong>{t.truck_id}</strong></td>
-                <td>{typeName[t.vehicle_type_id] || t.vehicle_type_id}</td>
-                <td>{manager ? (
+                <td data-label="Type">{typeName[t.vehicle_type_id] || t.vehicle_type_id}</td>
+                <td data-label="Driver">{manager ? (
                   <select className="input" style={{ minHeight: 34, maxWidth: 220 }} aria-label={`Driver for ${t.truck_id}`} value={t.driver_id || ''}
                     onChange={e => send(`/api/trucks/${encodeURIComponent(t.truck_id)}`, 'PATCH', { driver_id: e.target.value ? Number(e.target.value) : null }, t.truck_id)}>
                     <option value="">None</option>
                     {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
                 ) : (driverName[t.driver_id] || (t.driver_id ? `Driver ${t.driver_id}` : <span className="muted">None</span>))}</td>
-                <td>{manager ? (
+                <td data-label="Status">{manager ? (
                   <select className="input" style={{ minHeight: 34, maxWidth: 180 }} aria-label={`Status of ${t.truck_id}`} value={t.status}
                     onChange={e => send(`/api/trucks/${encodeURIComponent(t.truck_id)}`, 'PATCH', { status: e.target.value }, t.truck_id)}>
                     {Object.entries(truckStatus).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
@@ -106,7 +106,7 @@ function FleetPage() {
       intro="Your trucks, and the vehicle types the planner can use with what each costs to run.">
       {catalog.error && <ErrorBox title="Vehicles didn't load" message={catalog.error} onRetry={catalog.reload} />}
       <TrucksCard vehicles={vehicles} />
-      <Card flush title="Vehicle types" aside="From the Vehicles sheet">
+      <Card flush title="Vehicle types" aside="Change them on Setup">
         <div className="table-wrap">
           <table className="table">
             <thead>
