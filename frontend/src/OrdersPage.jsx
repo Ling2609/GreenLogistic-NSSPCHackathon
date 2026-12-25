@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Plus, PackageSearch, Pencil, Save, Search } from 'lucide-react'
 import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
-import { orderStatus, clock, dayTime, dayName, today } from './theme'
+import { money, orderStatus, clock, dayTime, dayName, today } from './theme'
 import ImportCard from './ImportCard'
 import RepeatOrders from './RepeatOrders'
 import { weekdays } from './weekdays'
@@ -172,6 +172,7 @@ function OrdersPage() {
               <option value="">Choose a product</option>
               {products.map(p => <option key={p.sku_id} value={p.sku_id}>{p.sku_name || p.sku_id}</option>)}
             </select>
+            {(editing || product)?.price_rm != null && <span className="small muted">{money((editing || product).price_rm)} a box{form.boxes > 0 && `, ${money(form.boxes * (editing || product).price_rm)} in all`}</span>}
           </div>
           <div className="field">
             <label htmlFor="o-boxes">Boxes</label>

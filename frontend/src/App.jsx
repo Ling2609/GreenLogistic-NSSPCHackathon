@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom'
-import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList, Sprout, Warehouse, Store, KeyRound, ChartNoAxesColumn, Wrench, Ellipsis } from 'lucide-react'
+import { Map, PackageSearch, Truck, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Users, LogOut, Route as RouteIcon, ClipboardList, Sprout, Warehouse, Store, KeyRound, ChartNoAxesColumn, Wrench, Ellipsis, ReceiptText } from 'lucide-react'
 
 import LiveMapDashboard from './LiveMapDashboard'
 import OrdersPage from './OrdersPage'
@@ -14,6 +14,8 @@ import CustomersPage from './CustomersPage'
 import SitePage from './SitePage'
 import ReportsPage from './ReportsPage'
 import SetupPage from './SetupPage'
+import StatementsPage from './StatementsPage'
+import DeliveryNotesPage from './DeliveryNotesPage'
 import AccountPage from './AccountPage'
 import { apiFetch, getToken, setToken } from './api'
 import { readQueue } from './driverQueue'
@@ -35,6 +37,8 @@ const pages = [
   { to: '/fleet', label: 'Fleet', icon: Truck, element: <FleetPage />, show: can.manage },
   { to: '/setup', label: 'Setup', icon: Wrench, element: <SetupPage />, show: can.manage },
   { to: '/reports', label: 'Reports', icon: ChartNoAxesColumn, element: <ReportsPage />, show: can.manage },
+  { to: '/statements', label: 'Statements', short: 'Bills', icon: ReceiptText, element: <StatementsPage />, show: can.manage },
+  { to: '/statements', label: 'My statement', short: 'Statement', icon: ReceiptText, element: <StatementsPage />, show: isRole('buyer') },
   { to: '/settings', label: 'What-if', icon: SlidersHorizontal, element: <SettingsPage />, show: can.plan },
   { to: '/accounts', label: 'Accounts', short: 'People', icon: Users, element: <AccountsPage />, show: can.manage },
   { to: '/account', label: 'My account', short: 'Me', icon: KeyRound, element: <AccountPage />, show: () => true },
@@ -122,6 +126,7 @@ function Screens() {
       <div key={location.pathname} className="page-enter" style={{ height: '100%' }}>
         <Routes location={location}>
           {mine.map(p => <Route key={p.to} path={p.to} element={p.element} />)}
+          {can.manage(user) && <Route path="/delivery-notes/:plan" element={<DeliveryNotesPage />} />}
           <Route path="*" element={<Navigate to={mine[0].to} replace />} />
         </Routes>
       </div>

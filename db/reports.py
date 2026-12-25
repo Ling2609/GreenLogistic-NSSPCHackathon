@@ -93,9 +93,14 @@ def results(session: Session, weeks: int | None) -> dict:
                     total["failed_boxes"] += st["boxes"]
                     reasons[st["reason"]] += st["boxes"]
                     continue
-                c["boxes"] += st["boxes"]
-                total["boxes"] += st["boxes"]
-                week["boxes"] += st["boxes"]
+                back = sum(ln["boxes"] for ln in st.get("returned") or [])
+                if back:
+                    c["failed_boxes"] += back
+                    total["failed_boxes"] += back
+                    reasons[st["returned_reason"]] += back
+                c["boxes"] += st["boxes"] - back
+                total["boxes"] += st["boxes"] - back
+                week["boxes"] += st["boxes"] - back
                 ok = _on_time(r, st)
                 if ok is not None:
                     timed, in_time = timed + 1, in_time + ok
@@ -139,12 +144,22 @@ def deliveries_csv(session: Session, weeks: int | None) -> str:
             if when is None:
                 continue
             ok = None if st.get("failed") else _on_time(r, st)
+            back: dict = defaultdict(float)
+            for ln in st.get("returned") or []:
+                back[ln["sku_id"]] += ln["boxes"]
+            rows = []  # (product, boxes, handed over)
             for ln in st["lines"]:
+                sent_back = min(ln["boxes"], back[ln["sku_id"]])
+                back[ln["sku_id"]] -= sent_back
+                rows += [(ln["sku_id"], ln["boxes"] - sent_back, not st.get("failed")), (ln["sku_id"], sent_back, False)]
+            for sku, boxes, handed in rows:
+                if not boxes:
+                    continue
                 w.writerow([_cell(v) for v in (
                     p.id, r.run_code, r.truck_id or "", names.get(r.origin_id, r.origin_id), names.get(st["customer_id"], st["customer_id"]),
-                    names.get(ln["sku_id"], ln["sku_id"]), f"{ln['boxes']:g}", "Not delivered" if st.get("failed") else "Delivered",
-                    when.astimezone(m.MYT).strftime("%Y-%m-%d %H:%M"), st.get("received_by") or "", st.get("reason") or "",
-                    "" if ok is None else ("Yes" if ok else "No"))])
+                    names.get(sku, sku), f"{boxes:g}", "Delivered" if handed else "Not delivered",
+                    when.astimezone(m.MYT).strftime("%Y-%m-%d %H:%M"), st.get("received_by") or "", "" if handed else st.get("reason") or st.get("returned_reason") or "",
+                    "" if ok is None or not handed else ("Yes" if ok else "No"))])
     return out.getvalue()
 
 

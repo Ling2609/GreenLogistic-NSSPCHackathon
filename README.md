@@ -117,7 +117,7 @@ Everyone signs in. What each role sees:
 | Dispatcher | Everything: today's dispatch, orders, customers, fleet, imports, accounts, route map and what-if |
 | Farm manager | Their farm's loads and supply, plus the route map, what-if and orders (read only) |
 | Hub operator | Their hub's trucks in and out, plus the route map, what-if and orders (read only) |
-| Buyer | See and place orders for their own shop only |
+| Buyer | See and place orders for their own shop only, and see its monthly statement |
 | Driver | The runs on their truck |
 
 Started by hand (not with Docker), the API adds one demo account per role on a fresh database, all with the password `greenlogistics` (dispatcher@demo.local, farm@demo.local, hub@demo.local, buyer@demo.local, driver@demo.local). **Before real use**, set `GREENLOGISTICS_DEMO_USERS=0`, which Docker does by default. That turns off any demo accounts and signs them out. While there is no dispatcher, the server prints a new setup code at each start, and the sign-in page asks for it to create the first one. Passwords are stored as scrypt hashes; sign-in tokens last 7 days and only their SHA-256 is stored. After 8 wrong passwords in 15 minutes an email is locked for the rest of that window (`GREENLOGISTICS_LOGIN_MAX_FAILS`). A password reset or a turned-off account signs that person out everywhere.
@@ -145,6 +145,18 @@ An order can carry a **delivery day**. It is the day its truck leaves, and the o
 ### Orders that repeat
 
 In the order form, pick days under **Repeat every week on** and the order joins the list by itself, 2 days ahead, on those days. The dispatcher still confirms each one. Under **Repeat orders**, pause, restart or remove it; orders already on the list stay. Buyers can do this for their own shop. Orders are added when someone opens the app; days on which nobody did are skipped, not added late.
+
+### At the shop's door
+
+Add a shop's phone number on **Customers**, and its driver gets **Call** and **WhatsApp** buttons. The WhatsApp message is filled in with the arrival time, and the driver presses send. When a shop sends some boxes back, the driver enters how many of each product and why, and delivers the rest. The boxes that came back become their own "Not delivered" order, for the dispatcher to send again or cancel.
+
+### Prices, delivery notes and statements
+
+Set a price a box under **Setup**, **Products**. An order keeps the price from when it was placed. If a product had no price yet, its orders get the first one you set. **Statements** adds up what each shop received in a month, without the boxes sent back. Change the price of a single line there if you agreed something else. Print it or save it as a PDF, send the total by WhatsApp, or download every line as CSV. Shops see their own under **My statement**. A statement is not a tax invoice or an LHDN e-invoice.
+
+**Delivery notes** on **Today's dispatch** prints one page per stop for the shop to sign. Your co-op's name, address and bank details for these papers are on **Setup**.
+
+A workbook may have a `price_rm` column on Products and a `phone` column on Customers. Without them, shops and products that keep the same ID and name keep their phone number and price.
 
 ### Bahasa Melayu
 
@@ -228,7 +240,7 @@ npx playwright install chromium && npm run e2e     # browser: a whole day, phone
 | `PATCH /api/orders/{id}/details` | Change an order's boxes, delivery day, lead time or cold chain |
 | `GET /api/dispatch/preview?day=2026-12-25` | What each option would cost for the confirmed orders due that day |
 | `GET/POST /api/setup/{farms,products,hubs,vehicle-types}`, `PUT .../{id}` | Farms, products, hubs and vehicle costs (vehicle types can only be changed) |
-| `GET/PUT /api/settings` | The diesel price |
+| `GET/PUT /api/settings` | The diesel price, and what is printed on delivery notes and statements |
 | `GET/POST /api/repeat-orders`, `PATCH/DELETE /api/repeat-orders/{id}` | Orders that repeat on chosen weekdays (0 is Monday) |
 | `GET /api/backup`, `POST /api/restore` | Everything in one file; put it back (`confirm=RESTORE`) |
 | `POST /api/auth/setup` | Create the first dispatcher, with the setup code from the server log |
@@ -236,7 +248,9 @@ npx playwright install chromium && npm run e2e     # browser: a whole day, phone
 | `DELETE /api/dispatch/{id}` | Undo a plan before any truck leaves |
 | `POST /api/dispatch/{id}/send` | Send out every run that can leave, with the reason for each that can't |
 | `PUT /api/runs/{id}/truck` | Move a planned run to another truck |
-| `POST /api/runs/{id}/stops/{n}/delivered`, `.../failed` | Hand over a stop (`received_by` optional), or say why it failed (`reason`) |
+| `GET /api/statements?month=2026-12`, `.../{customer_id}`, `.../mine`, `GET /api/statements.csv` | What each shop received in a month, and what it comes to |
+| `PUT /api/orders/{id}/price` | Change the price of one order |
+| `POST /api/runs/{id}/stops/{n}/delivered`, `.../failed` | Hand over a stop (`received_by` optional; `returned` boxes per product with a `reason`), or say why it failed (`reason`) |
 | `GET /api/reports/results?weeks=4`, `GET /api/reports/deliveries.csv` | Results of finished plans; every hand-over as CSV |
 | `GET /api/forecast?extra_pct=20` | Expected orders for the next 7 days, per product and farm |
 | `GET /api/runs/open` | Unfinished runs from every plan |

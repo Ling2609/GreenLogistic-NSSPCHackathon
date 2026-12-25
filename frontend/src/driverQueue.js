@@ -26,7 +26,7 @@ export function applyTap(run, tap) {
     if (i !== tap.stop || isDone(s)) return s
     return tap.type === 'failed'
       ? { ...s, failed: true, reason: tap.reason, failed_at: tap.at }
-      : { ...s, delivered: true, delivered_at: tap.at, received_by: tap.received_by }
+      : { ...s, delivered: true, delivered_at: tap.at, received_by: tap.received_by, ...(tap.returned && { returned: tap.returned, returned_reason: tap.reason }) }
   })
   return { ...run, stops, status: stops.every(isDone) ? 'COMPLETED' : run.status }
 }
@@ -34,5 +34,8 @@ export function applyTap(run, tap) {
 export function requestFor(tap) {
   if (tap.type === 'start') return [`/api/runs/${tap.run_id}`, 'PATCH', { status: 'DISPATCHED', at: tap.at }]
   if (tap.type === 'failed') return [`/api/runs/${tap.run_id}/stops/${tap.stop}/failed`, 'POST', { reason: tap.reason, at: tap.at }]
-  return [`/api/runs/${tap.run_id}/stops/${tap.stop}/delivered`, 'POST', { received_by: tap.received_by || null, at: tap.at }]
+  return [`/api/runs/${tap.run_id}/stops/${tap.stop}/delivered`, 'POST', {
+    received_by: tap.received_by || null, at: tap.at,
+    ...(tap.returned && { returned: Object.fromEntries(tap.returned.map(x => [x.sku_id, x.boxes])), reason: tap.reason }),
+  }]
 }

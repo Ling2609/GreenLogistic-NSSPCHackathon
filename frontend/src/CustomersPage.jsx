@@ -2,9 +2,10 @@ import { useMemo, useState } from 'react'
 import { Store, Plus, Search, Pencil } from 'lucide-react'
 import { apiFetch, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
+import { tel } from './phone'
 import PlacePicker from './PlacePicker'
 
-const empty = { customer_name: '', state: '', lat: '', lon: '' }
+const empty = { customer_name: '', state: '', phone: '', lat: '', lon: '' }
 
 // Customers: the shops and markets the co-op delivers to. Orders pick from this list.
 export default function CustomersPage() {
@@ -24,7 +25,7 @@ export default function CustomersPage() {
 
   const startEdit = (c) => {
     setEditing(c.customer_id)
-    setForm({ customer_name: c.customer_name, state: c.state || '', lat: String(c.lat), lon: String(c.lon) })
+    setForm({ customer_name: c.customer_name, state: c.state || '', phone: c.phone || '', lat: String(c.lat), lon: String(c.lon) })
     setStatus(null)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -35,7 +36,7 @@ export default function CustomersPage() {
     setBusy(true)
     setStatus(null)
     try {
-      const body = JSON.stringify({ customer_name: form.customer_name, state: form.state, lat: parseFloat(form.lat), lon: parseFloat(form.lon) })
+      const body = JSON.stringify({ customer_name: form.customer_name, state: form.state, phone: form.phone, lat: parseFloat(form.lat), lon: parseFloat(form.lon) })
       const headers = { 'Content-Type': 'application/json' }
       const c = editing
         ? await apiFetch(`/api/customers/${editing}`, { method: 'PATCH', headers, body })
@@ -64,6 +65,11 @@ export default function CustomersPage() {
               <label htmlFor="c-state">State</label>
               <input id="c-state" className="input" list="c-regions" maxLength={60} placeholder="Pahang" value={form.state} onChange={set('state')} />
               <datalist id="c-regions">{regions.map(r => <option key={r} value={r} />)}</datalist>
+            </div>
+            <div className="field">
+              <label htmlFor="c-phone">Phone (optional)</label>
+              <input id="c-phone" className="input" type="tel" maxLength={20} pattern="\+?[0-9][0-9 \(\)\-]{5,18}" title="A phone number, such as 012-345 6789" placeholder="012-345 6789" value={form.phone} onChange={set('phone')} />
+              <span className="small muted">Drivers can call or WhatsApp it.</span>
             </div>
             <div className="field">
               <label htmlFor="c-lat">Latitude</label>
@@ -98,14 +104,15 @@ export default function CustomersPage() {
         {customers.error ? <div style={{ padding: '0 22px 22px' }}><ErrorBox message={customers.error} onRetry={customers.reload} /></div> : (
           <div className="table-wrap" style={{ maxHeight: 520 }}>
             <table className="table table-cards">
-              <thead><tr><th>Name</th><th>ID</th><th>State</th><th className="num">Open orders</th><th>Location</th><th><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th>Name</th><th>ID</th><th>State</th><th>Phone</th><th className="num">Open orders</th><th>Location</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {!customers.data && !customers.previous && <tr><td colSpan={6}><div className="skeleton" style={{ height: 18 }} /></td></tr>}
+                {!customers.data && !customers.previous && <tr><td colSpan={7}><div className="skeleton" style={{ height: 18 }} /></td></tr>}
                 {shown.map(c => (
                   <tr key={c.customer_id}>
                     <td><strong>{c.customer_name}</strong></td>
                     <td className="muted" data-label="ID">{c.customer_id}</td>
                     <td data-label="State">{c.state}</td>
+                    <td data-label="Phone">{c.phone ? <a href={tel(c.phone)}>{c.phone}</a> : <span className="muted">-</span>}</td>
                     <td className="num" data-label="Open orders">{c.open_orders}</td>
                     <td data-label="Location"><a href={`https://www.google.com/maps?q=${c.lat},${c.lon}`} target="_blank" rel="noreferrer">{c.lat.toFixed(3)}, {c.lon.toFixed(3)}</a></td>
                     <td className="row-actions">
@@ -114,7 +121,7 @@ export default function CustomersPage() {
                   </tr>
                 ))}
                 {(customers.data || customers.previous) && shown.length === 0 && (
-                  <tr><td colSpan={6} className="muted" style={{ padding: 22 }}>No customers match.</td></tr>
+                  <tr><td colSpan={7} className="muted" style={{ padding: 22 }}>No customers match.</td></tr>
                 )}
               </tbody>
             </table>

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Wrench, Plus, Pencil, Save } from 'lucide-react'
 import { apiFetch, jsonBody, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
-import { mapColors, num } from './theme'
+import { mapColors, money, num } from './theme'
 import PlacePicker from './PlacePicker'
 import ImportCard from './ImportCard'
 import BackupCard from './BackupCard'
@@ -27,9 +27,10 @@ const lists = {
       { key: 'sku_name', label: 'Product name', max: 120, placeholder: 'Broccoli' },
       { key: 'shelf_life_cold_h', label: 'Keeps cold for (hours)', type: 'number', min: 1, max: 10000 },
       { key: 'shelf_life_ambient_h', label: 'Keeps without cooling for (hours)', type: 'number', min: 1, max: 10000 },
+      { key: 'price_rm', label: 'Price a box (RM)', type: 'number', min: 0, max: 100000, optional: true },
       { key: 'cold_required', label: 'Always needs a cold truck', type: 'check' },
     ],
-    columns: [['Keeps cold', r => `${num(r.shelf_life_cold_h)} h`, true], ['Without cooling', r => `${num(r.shelf_life_ambient_h)} h`, true],
+    columns: [['Price a box', r => (r.price_rm == null ? <span className="muted">Not set</span> : money(r.price_rm)), true], ['Keeps cold', r => `${num(r.shelf_life_cold_h)} h`, true], ['Without cooling', r => `${num(r.shelf_life_ambient_h)} h`, true],
       ['Truck', r => (Number(r.cold_required) ? <span className="pill is-cold">Refrigerated</span> : <span className="muted">Any</span>)]],
   },
   'vehicle-types': {
@@ -164,7 +165,7 @@ function ListEditor({ kind }) {
     setBusy(true)
     setStatus(null)
     try {
-      const body = Object.fromEntries(list.fields.map(f => [f.key, f.type === 'number' ? Number(form[f.key]) : form[f.key]]))
+      const body = Object.fromEntries(list.fields.map(f => [f.key, f.type === 'number' ? (f.optional && form[f.key] === '' ? null : Number(form[f.key])) : form[f.key]]))
       // Kept from the row when the form doesn't show it
       const old = editing && all.find(r => r[list.id] === editing)
       if (kind === 'products' && old) body.spoilage_rate_per_h_after_limit = old.spoilage_rate_per_h_after_limit
@@ -266,6 +267,47 @@ function DieselCard() {
   )
 }
 
+// The co-op's name, address and bank account, as printed on delivery notes and statements
+const papers = [['business_name', "Your co-op's name", 120], ['business_details', 'Address, phone and registration number', 400], ['payment_details', 'How shops pay you', 400]]
+function BusinessCard() {
+  const saved = useApi('/api/settings')
+  const [edits, setEdits] = useState({})
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState(null)
+  const save = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    setStatus(null)
+    try {
+      await apiFetch('/api/settings', jsonBody('PUT', edits))
+      setStatus({ ok: true, text: 'Saved. Delivery notes and statements now show it.' })
+      saved.refresh()
+      setEdits({})
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Card title="On delivery notes and statements">
+      {saved.error && <ErrorBox message={saved.error} onRetry={saved.reload} />}
+      <form onSubmit={save}>
+        <div className="form-grid">
+          {papers.map(([key, label, max]) => {
+            const props = { id: `b-${key}`, className: 'input', maxLength: max, disabled: !saved.data, value: edits[key] ?? (saved.data || saved.previous)?.[key] ?? '', onChange: e => setEdits({ ...edits, [key]: e.target.value }) }
+            return <div key={key} className="field"><label htmlFor={props.id}>{label}</label>{max > 200 ? <textarea rows={3} {...props} /> : <input {...props} />}</div>
+          })}
+        </div>
+        <div className="form-actions" style={{ marginTop: 14 }}>
+          <button type="submit" className="btn" disabled={busy || !Object.keys(edits).length} aria-busy={busy}>{busy ? <Spinner /> : <Save size={17} aria-hidden="true" />} Save details</button>
+          <Notice status={status} />
+        </div>
+      </form>
+    </Card>
+  )
+}
+
 // Everything the planner needs to know about the business, kept up to date here instead of in a workbook
 export default function SetupPage() {
   const [kind, setKind] = useState('farms')
@@ -278,6 +320,7 @@ export default function SetupPage() {
       </div>
       <ListEditor key={`${kind}-${version}`} kind={kind} />
       {kind === 'vehicle-types' && <DieselCard />}
+      <BusinessCard />
       <ImportCard onImported={() => setVersion(v => v + 1)} />
       <BackupCard />
     </Page>

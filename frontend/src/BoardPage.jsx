@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ClipboardList, Send, CheckCheck, Printer, Truck, Undo2 } from 'lucide-react'
+import { ClipboardList, FileText, Send, CheckCheck, Printer, Truck, Undo2 } from 'lucide-react'
 import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { can, useAuth } from './auth'
@@ -75,6 +75,7 @@ function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
           {runs.map(r => {
             const done = r.stops.filter(s => s.delivered || s.failed).length
             const failed = r.stops.filter(s => s.failed)
+            const short = r.stops.filter(s => s.returned)
             return (
               <tr key={r.id}>
                 <td><strong>{r.run_code}</strong></td>
@@ -91,6 +92,7 @@ function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
                   <span className={`pill ${runStatus[r.status][1]}`}>{runStatus[r.status][0]}</span>
                   {r.status === 'DISPATCHED' && r.stops.length > 1 && <div className="small muted">{done} of {r.stops.length} stops</div>}
                   {failed.map((s, i) => <div key={i} className="small is-bad-text">{s.name}: {s.reason}</div>)}
+                  {short.map((s, i) => <div key={i} className="small is-bad-text">{s.name} sent back {s.returned.map(x => `${num(x.boxes)} ${x.name}`).join(', ')}: {s.returned_reason}</div>)}
                 </td>
                 <td className="row-actions">{manager && nextStep[r.status] && (
                   <button type="button" className="btn btn-quiet btn-sm no-print" disabled={busy === r.id || (r.status === 'PLANNED' && !r.truck_id)} aria-busy={busy === r.id} onClick={() => onAdvance(r)}>
@@ -289,6 +291,7 @@ export default function BoardPage() {
         <Card flush title={`Plan ${plan.id}: ${optionNames[plan.option]}${planLater ? `, for ${dayName(plan.for_day)}` : ''}`}
           aside={<span className="plan-aside">{new Date(plan.created_at).toLocaleString()}, {rm(plan.summary.cost_rm)}, {plan.runs.length} runs
             <button type="button" className="btn btn-quiet btn-sm no-print" onClick={() => window.print()}><Printer size={14} aria-hidden="true" /> Print run sheet</button>
+            {manager && <Link className="btn btn-quiet btn-sm no-print" to={`/delivery-notes/${plan.id}`}><FileText size={14} aria-hidden="true" /> Delivery notes</Link>}
             {manager && untouched && <button type="button" className="btn btn-quiet btn-sm no-print" disabled={busy === 'undo'} aria-busy={busy === 'undo'} onClick={undo}><Undo2 size={14} aria-hidden="true" /> Undo plan</button>}</span>}>
           <RunsTable late={late} runs={plan.runs} manager={manager} fleet={fleet} busy={busy} onAdvance={advance} onPick={pickTruck} />
         </Card>

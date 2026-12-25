@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models as m
+from .billing import fill_prices
 
 DAYS_AHEAD = 2  # added this early, so a shop can still change one and the dispatcher can plan ahead
 
@@ -30,6 +31,8 @@ def add_due(session: Session, today: date | None = None) -> int:
             day += timedelta(days=1)
         if r.added_until is None or r.added_until < last:
             r.added_until = last
+    if added:
+        fill_prices(session)
     session.commit()
     return added
 

@@ -38,6 +38,7 @@ class ProductIn(BaseModel):
     shelf_life_cold_h: float = Field(gt=0, le=10_000)
     shelf_life_ambient_h: float = Field(gt=0, le=10_000)
     spoilage_rate_per_h_after_limit: float = Field(default=0.02, ge=0, le=1)
+    price_rm: Optional[float] = Field(default=None, ge=0, le=100_000, allow_inf_nan=False)
 
 
 class VehicleTypeIn(BaseModel):
@@ -71,7 +72,10 @@ def list_rows(session: Session, kind: str) -> list[dict]:
 def save_row(session: Session, kind: str, body: dict, row_id: Optional[str] = None) -> Optional[dict]:
     """Add a row, or change the one with this id. Returns None when there's no such row (or it can't be added)."""
     model, schema, key, prefix = KINDS[kind]
-    values = schema(**body).model_dump()
+    sent = schema(**body)
+    values = sent.model_dump()
+    if row_id and model is m.Product and "price_rm" not in sent.model_fields_set:
+        del values["price_rm"]
     values = {k: (v.strip() if isinstance(v, str) else int(v) if isinstance(v, bool) else v) for k, v in values.items()}
     if row_id is None:
         if prefix is None:
@@ -89,6 +93,9 @@ def save_row(session: Session, kind: str, body: dict, row_id: Optional[str] = No
             return None
     for k, v in values.items():
         setattr(row, k, v)
+    if model is m.Product:
+        from .billing import fill_prices
+        fill_prices(session)
     session.commit()
     return as_dict(row)
 

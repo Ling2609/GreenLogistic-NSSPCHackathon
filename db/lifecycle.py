@@ -77,7 +77,7 @@ def _split(session: Session, order: m.Order, keep: float, status: str, note: str
     session.add(m.Order(
         customer_id=order.customer_id, sku_id=order.sku_id, boxes=order.boxes - keep, status=status, note=note,
         cold_storage_requested=order.cold_storage_requested, max_lead_time_h=order.max_lead_time_h,
-        source=order.source, deliver_on=order.deliver_on, created_at=order.created_at))
+        source=order.source, price_rm=order.price_rm, deliver_on=order.deliver_on, created_at=order.created_at))
     order.boxes = keep
 
 
@@ -487,9 +487,30 @@ def send_ready(session: Session, dp: m.DispatchPlan) -> tuple[int, list[str]]:
     return sent, held
 
 
+def _returned_lines(run: m.DispatchRun, stop: dict, returned: dict | None, why: str | None) -> list[dict]:
+    """Check the boxes a shop sent back. The stop keeps the lines it was loaded with; these are kept beside them."""
+    if not returned:
+        return []
+    if run.leg == "linehaul":
+        raise LifecycleError("Trucks to a hub can't report returned boxes. Call the dispatcher.")
+    if not why:
+        raise LifecycleError("Say why the boxes came back.")
+    loaded: dict = defaultdict(float)
+    for ln in stop["lines"]:
+        loaded[ln["sku_id"]] += ln["boxes"]
+    for sku, boxes in returned.items():
+        if not 0 < boxes <= loaded.get(sku, 0):
+            raise LifecycleError("More boxes came back than this stop had. Check the numbers.")
+    if sum(returned.values()) >= sum(loaded.values()):
+        raise LifecycleError("Every box came back. Report the stop as not delivered instead.")
+    return [{"sku_id": sku, "boxes": boxes} for sku, boxes in returned.items()]
+
+
 def finish_stop(session: Session, run: m.DispatchRun, index: int, *, received_by: str | None = None,
-                reason: str | None = None, at: datetime | None = None) -> m.DispatchRun:
-    """The driver hands over one stop, or says why they couldn't. The run completes itself after its last stop."""
+                reason: str | None = None, returned: dict | None = None, why: str | None = None,
+                at: datetime | None = None) -> m.DispatchRun:
+    """The driver hands over one stop, or says why they couldn't. The run completes itself after its last stop.
+    `returned` holds the boxes of each product the shop sent back out of an accepted delivery, and `why` the reason."""
     if not 0 <= index < len(run.stops):
         raise LifecycleError("That stop isn't on this run.")
     st = run.stops[index]
@@ -501,9 +522,11 @@ def finish_stop(session: Session, run: m.DispatchRun, index: int, *, received_by
         raise LifecycleError("Start the run before marking stops delivered.")
     if reason and run.leg == "linehaul":
         raise LifecycleError("Trucks to a hub can't report a failed delivery. Call the dispatcher.")
+    back = _returned_lines(run, st, returned, why)
     now = _when(run, at)
     result = {"failed": True, "reason": reason, "failed_at": now.isoformat()} if reason else {
-        "delivered": True, "delivered_at": now.isoformat(), "received_by": received_by}
+        "delivered": True, "delivered_at": now.isoformat(), "received_by": received_by,
+        **({"returned": back, "returned_reason": why} if back else {})}
     stops = list(run.stops)
     stops[index] = {**st, **result}
     run.stops = stops
@@ -512,6 +535,9 @@ def finish_stop(session: Session, run: m.DispatchRun, index: int, *, received_by
     session.flush()
     if reason:
         _turn_away(session, stops[index])
+        session.flush()
+    elif back:
+        _turn_away(session, {**st, "lines": back, "reason": why})
         session.flush()
     _settle_orders(session, run, st.get("order_ids", []), now)
     session.commit()
@@ -573,12 +599,18 @@ def place_names(session: Session) -> dict:
     return {k: v for k, v in names.items() if v}
 
 
-def run_dict(r: m.DispatchRun, trucks: dict | None = None, names: dict | None = None) -> dict:
+def run_dict(r: m.DispatchRun, trucks: dict | None = None, names: dict | None = None,
+             phones: dict | None = None) -> dict:
     t = (trucks or {}).get(r.truck_id)
     names = names or {}
     stops = [{**st, "name": names.get(st["customer_id"], st["customer_id"]),
               "lines": [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in st.get("lines", [])]}
              for st in r.stops]
+    for st in stops:
+        if st.get("returned"):
+            st["returned"] = [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in st["returned"]]
+        if phones is not None:
+            st["phone"] = phones.get(st["customer_id"])
     return {
         "id": r.id, "plan_id": r.plan_id, "run_code": r.run_code, "leg": r.leg, "origin_id": r.origin_id,
         "destination": r.destination, "vehicle_type_id": r.vehicle_type_id, "cold": r.cold, "boxes": r.boxes,

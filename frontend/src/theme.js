@@ -7,6 +7,7 @@ export const optionHints = { A: 'Each farm drives straight to each customer', B:
 export const mapColors = { farm: '#2f6b4f', customer: '#2e6fa7', late: '#b03a2e', hub: '#c08a1a' }
 
 export const rm = (n) => `RM ${Number(n || 0).toLocaleString('en-MY', { maximumFractionDigits: 0 })}`
+export const money = (n) => `RM ${Number(n || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 export const num = (n, digits = 0) => Number(n || 0).toLocaleString('en-MY', { maximumFractionDigits: digits })
 
 // Order and run statuses: words people read, and the pill style for each

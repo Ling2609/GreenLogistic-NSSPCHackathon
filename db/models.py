@@ -47,6 +47,7 @@ class Product(Base):
     shelf_life_cold_h: Mapped[float] = mapped_column(Float)
     shelf_life_ambient_h: Mapped[float] = mapped_column(Float)
     spoilage_rate_per_h_after_limit: Mapped[float] = mapped_column(Float)
+    price_rm: Mapped[float | None] = mapped_column(Float)  # what a shop pays for a box
 
 
 class FarmProduct(Base):
@@ -65,6 +66,7 @@ class Customer(Base):
     lat: Mapped[float] = mapped_column(Float)
     lon: Mapped[float] = mapped_column(Float)
     state: Mapped[str | None] = mapped_column(String(60))
+    phone: Mapped[str | None] = mapped_column(String(20))
 
 
 class Hub(Base):
@@ -107,6 +109,7 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
     source: Mapped[str] = mapped_column(String(20), default="manual")
     note: Mapped[str | None] = mapped_column(String(255))  # why it wasn't supplied or delivered
+    price_rm: Mapped[float | None] = mapped_column(Float)  # a box, when it was ordered
     deliver_on: Mapped[date | None] = mapped_column(Date)  # None: on the next plan
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

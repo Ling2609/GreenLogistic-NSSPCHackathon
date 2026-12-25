@@ -18,10 +18,10 @@ test('sign in with the keyboard alone', async ({ page }) => {
 })
 
 const screens = {
-  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/setup', '/reports', '/settings', '/accounts', '/account'],
+  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/setup', '/reports', '/statements', '/delivery-notes/1', '/settings', '/accounts', '/account'],
   'farm@demo.local': ['/'],
   'hub@demo.local': ['/'],
-  'buyer@demo.local': ['/'],
+  'buyer@demo.local': ['/', '/statements'],
   'driver@demo.local': ['/'],
 }
 for (const [email, paths] of Object.entries(screens)) {

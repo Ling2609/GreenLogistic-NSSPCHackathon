@@ -3,10 +3,10 @@ import { test, expect } from '@playwright/test'
 import { signIn } from './helpers'
 
 const screens = {
-  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/setup', '/reports', '/settings', '/accounts', '/account'],
+  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/setup', '/reports', '/statements', '/delivery-notes/1', '/settings', '/accounts', '/account'],
   'farm@demo.local': ['/', '/map', '/orders'],
   'hub@demo.local': ['/', '/orders'],
-  'buyer@demo.local': ['/', '/account'],
+  'buyer@demo.local': ['/', '/statements', '/account'],
   'driver@demo.local': ['/', '/account'],
 }
 // Pixel 7-sized phone and iPad Air-sized tablet, in Chromium

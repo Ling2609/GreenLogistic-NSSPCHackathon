@@ -1,6 +1,6 @@
 // System test: one working day, done the way each person would do it in the browser.
 import { test, expect } from '@playwright/test'
-import { signIn, signOut, watchErrors } from './helpers'
+import { allSent, signIn, signOut, watchErrors } from './helpers'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -37,7 +37,7 @@ test('dispatcher adds a customer, takes an order, confirms and plans the day', a
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Customers' }).click()
   await expect(page.getByRole('heading', { name: 'Customers', exact: true })).toBeVisible()
   await page.getByLabel('Name').fill('Bentong Fresh Market')
-  await page.getByLabel('State').fill('Pahang')
+  await page.getByLabel('State', { exact: true }).fill('Pahang')
   await page.getByLabel('Latitude').fill('3.5229')
   await page.getByLabel('Longitude').fill('101.9087')
   await page.getByRole('button', { name: 'Add customer' }).click()
@@ -102,6 +102,7 @@ test('driver starts a run and delivers it stop by stop', async ({ page }) => {
   await card.locator('.driver-stops li.is-next').getByRole('button', { name: 'Delivered' }).click()
   await expect(card).toHaveCount(0)
   await expect(page.getByText(/1 completed run/)).toBeVisible()
+  await allSent(page)
   expect(errors).toEqual([])
 })
 

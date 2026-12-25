@@ -1,6 +1,6 @@
 // The parts of a day that go wrong, and the report at the end of it. Runs after 01-day, on the same plan.
 import { test, expect } from '@playwright/test'
-import { signIn, signOut, watchErrors } from './helpers'
+import { allSent, signIn, signOut, watchErrors } from './helpers'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -24,6 +24,7 @@ test('driver notes who received a stop and reports one that failed', async ({ pa
   await next.getByRole('button', { name: 'Not delivered' }).click()
   if (stops > 2) await expect(card.getByText('Not delivered: Shop was closed')).toBeVisible()
   else await expect(page.getByText(/2 completed runs/)).toBeVisible()
+  await allSent(page)
   expect(errors).toEqual([])
 })
 

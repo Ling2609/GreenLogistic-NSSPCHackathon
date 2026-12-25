@@ -2,6 +2,7 @@
 
 import os
 import secrets
+import sys
 import tempfile
 import threading
 from dataclasses import asdict
@@ -27,7 +28,7 @@ from db import auth
 from db import lifecycle
 from db import reports
 from db import masterdata
-from db import backup, repeats
+from db import backup, billing, repeats
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -396,7 +397,8 @@ def get_catalog(user=Depends(current_user)):
     data = require_data()
     region = data.region_col
     return {
-        "products": data.products.to_dict(orient="records"),
+        "products": [{k: None if v != v else v for k, v in p.items() if k != "price_rm" or user.role in ("dispatcher", "buyer")}
+                     for p in data.products.to_dict(orient="records")],
         "customers": [{**c, "customer_name": c.get("customer_name") or c["customer_id"]} for c in
                       data.customers.reindex(columns=["customer_id", "customer_name", "lat", "lon", region])
                       .rename(columns={region: "state"}).astype(object).where(lambda df: df.notna(), None)
@@ -416,18 +418,26 @@ _plan_locks: dict = {}
 _plan_guard = threading.Lock()
 
 
+# Planning is heavy work in one Python process. Plans take turns, and the interpreter switches threads ten times as
+# often as usual, so taking an order stays quick while someone compares scenarios.
+_planning = threading.Lock()
+sys.setswitchinterval(0.0005)
+
+
 def _cached(key, compute):
-    if key in _plan_cache:
-        return _plan_cache[key]
+    if (found := _plan_cache.get(key)) is not None:
+        return found
     with _plan_guard:
         lock = _plan_locks.setdefault(key, threading.Lock())
     with lock:
-        if key not in _plan_cache:
+        if (found := _plan_cache.get(key)) is None:
+            with _planning:
+                found = compute()
             if len(_plan_cache) > 128:
                 _plan_cache.clear()
                 _plan_locks.clear()
-            _plan_cache[key] = compute()
-    return _plan_cache[key]
+            _plan_cache[key] = found
+    return found
 
 
 @app.get("/api/plan")
@@ -469,6 +479,10 @@ def get_compare(
     data, version = data_and_version()
     sc = get_scenario(scenario, demand_mult=demand_mult, time_mult=time_mult, fuel_price_rm=fuel_price_rm,
                       yield_shock=yield_shock, deliveries_per_week=deliveries_per_week)
+    return _compare(data, version, sc)
+
+
+def _compare(data, version, sc):
     return _cached(("compare", version, repr(sc)), lambda: compare(data, sc))
 
 
@@ -491,7 +505,7 @@ def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0", user=Dep
     if key not in _sweep_cache:
         points = []
         for v in SWEEPS[param]:
-            c = compare(data, get_scenario(scenario, **{param: v}))
+            c = _compare(data, version, get_scenario(scenario, **{param: v}))
             points.append({
                 "value": v,
                 "options": {o: {k: s[k] for k in ("cost_rm", "co2_kg", "trucks", "km", "unserved_boxes", "on_time_pct")}
@@ -506,8 +520,8 @@ def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0", user=Dep
 
 @app.get("/api/compare/all")
 def get_compare_all(user=Depends(allow(*PLANNERS))):
-    data = require_data()
-    return {"results": [compare(data, s) for s in _presets()]}
+    data, version = data_and_version()
+    return {"results": [_compare(data, version, s) for s in _presets()]}
 
 
 _repeats_lock = threading.Lock()
@@ -554,6 +568,7 @@ def get_orders(user=Depends(current_user)):
             "cold_storage_requested": int(o.cold_storage_requested), "max_lead_time_h": o.max_lead_time_h,
             "status": o.status, "source": o.source, "created_at": o.created_at.isoformat(),
             "note": o.note, "delivered_at": models.aware(o.delivered_at).isoformat() if o.delivered_at else None,
+            **({"price_rm": o.price_rm} if user.role in ("dispatcher", "buyer") else {}),
             "tracking": where.get(o.id), "deliver_on": o.deliver_on.isoformat() if o.deliver_on else None,
         } for o, state, cname, sname in rows]
 
@@ -918,7 +933,7 @@ def my_runs(user=Depends(allow("driver"))):
         runs = (session.query(models.DispatchRun).filter(models.DispatchRun.truck_id.in_(mine))
                 .order_by(models.DispatchRun.id.desc()).limit(50).all())
         names = lifecycle.place_names(session)
-        return [lifecycle.run_dict(r, mine, names) for r in runs]
+        return [lifecycle.run_dict(r, mine, names, _phones(session, user)) for r in runs]
 
 
 @app.patch("/api/runs/{run_id}")
@@ -933,7 +948,7 @@ def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher",
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
-        out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session))
+        out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session), _phones(session, user))
     reload_data()
     return out
 
@@ -952,7 +967,14 @@ def set_run_truck(run_id: int, body: TruckChoice, user=Depends(allow("dispatcher
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
-        return lifecycle.run_dict(run, trucks, lifecycle.place_names(session))
+        return lifecycle.run_dict(run, trucks, lifecycle.place_names(session), _phones(session, user))
+
+
+def _phones(session, user) -> Optional[dict]:
+    """Shops' phone numbers, only for the people who call them."""
+    if user.role not in ("dispatcher", "driver"):
+        return None
+    return {c.customer_id: c.phone for c in session.query(models.Customer).filter(models.Customer.phone.is_not(None))}
 
 
 def _own_run(session, run_id: int, user):
@@ -972,6 +994,8 @@ def _own_run(session, run_id: int, user):
 
 class Handover(BaseModel):
     received_by: Optional[str] = Field(default=None, max_length=120)
+    returned: Optional[dict[str, int]] = Field(default=None, max_length=200)  # product -> boxes the shop sent back
+    reason: Optional[str] = Field(default=None, max_length=200)  # why they came back
     at: Optional[datetime] = None  # when it happened, if the phone had no signal
 
 
@@ -988,16 +1012,18 @@ def _finish_stop(run_id: int, index: int, user, **result):
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
-        out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session))
+        out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session), _phones(session, user))
     reload_data()
     return out
 
 
 @app.post("/api/runs/{run_id}/stops/{index}/delivered")
 def deliver_stop(run_id: int, index: int, body: Optional[Handover] = None, user=Depends(allow("dispatcher", "driver"))):
-    """Mark one stop handed over. The run completes itself after its last stop."""
+    """Mark one stop handed over, less any boxes the shop sent back. The run completes itself after its last stop."""
     name = (body.received_by or "").strip() if body else ""
-    return _finish_stop(run_id, index, user, received_by=name or None, at=body.at if body else None)
+    back = {k: n for k, n in ((body.returned if body else None) or {}).items() if n != 0}
+    why = (body.reason or "").strip() if body else ""
+    return _finish_stop(run_id, index, user, received_by=name or None, returned=back, why=why or None, at=body.at if body else None)
 
 
 @app.post("/api/runs/{run_id}/stops/{index}/failed")
@@ -1009,12 +1035,16 @@ def fail_stop(run_id: int, index: int, body: FailedStop, user=Depends(allow("dis
     return _finish_stop(run_id, index, user, reason=reason, at=body.at)
 
 
+PHONE = r"^(\+?[0-9][0-9 ()-]{5,18})?$"  # or empty
+
+
 class CustomerIn(BaseModel):
     customer_name: str = Field(min_length=1, max_length=120)
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     state: str = Field(default="", max_length=60)
     customer_id: Optional[str] = Field(default=None, max_length=40)
+    phone: str = Field(default="", max_length=20, pattern=PHONE)
 
 
 class CustomerUpdate(BaseModel):
@@ -1022,10 +1052,11 @@ class CustomerUpdate(BaseModel):
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
     lon: Optional[float] = Field(default=None, ge=-180, le=180)
     state: Optional[str] = Field(default=None, max_length=60)
+    phone: Optional[str] = Field(default=None, max_length=20, pattern=PHONE)
 
 
-def customer_dict(c, open_orders=0):
-    return {"customer_id": c.customer_id, "customer_name": c.customer_name or c.customer_id, "lat": c.lat, "lon": c.lon,
+def customer_dict(c, open_orders=0, phone=True):
+    return {**({"phone": c.phone} if phone else {}), "customer_id": c.customer_id, "customer_name": c.customer_name or c.customer_id, "lat": c.lat, "lon": c.lon,
             "state": c.state, "open_orders": open_orders}
 
 
@@ -1035,7 +1066,7 @@ def list_customers(user=Depends(allow(*PLANNERS))):
     with Session() as session:
         open_ = dict(session.query(models.Order.customer_id, func.count()).filter(
             models.Order.status.in_(("PENDING", "CONFIRMED", "PLANNED", "DISPATCHED"))).group_by(models.Order.customer_id))
-        return [customer_dict(c, open_.get(c.customer_id, 0))
+        return [customer_dict(c, open_.get(c.customer_id, 0), phone=user.role == "dispatcher")
                 for c in session.query(models.Customer).order_by(models.Customer.customer_id)]
 
 
@@ -1051,7 +1082,7 @@ def add_customer(body: CustomerIn, user=Depends(allow("dispatcher"))):
         elif session.get(models.Customer, cid):
             raise HTTPException(status_code=422, detail=f"There's already a customer {cid}.")
         c = models.Customer(customer_id=cid, customer_name=body.customer_name.strip(), lat=body.lat, lon=body.lon,
-                            state=body.state.strip() or None)
+                            state=body.state.strip() or None, phone=body.phone.strip() or None)
         session.add(c)
         session.commit()
         out = customer_dict(c)
@@ -1067,6 +1098,7 @@ def update_customer(customer_id: str, body: CustomerUpdate, user=Depends(allow("
             raise HTTPException(status_code=404, detail="No such customer.")
         for k, v in body.model_dump(exclude_none=True).items():
             setattr(c, k, v.strip() if isinstance(v, str) else v)
+        c.phone = c.phone or None
         session.commit()
         out = customer_dict(c)
     reload_data()
@@ -1183,7 +1215,10 @@ def import_blank(body: ClearAll, user=Depends(allow("dispatcher"))):
 
 
 class Settings(BaseModel):
-    fuel_price_rm: float = Field(gt=0, le=50)
+    fuel_price_rm: Optional[float] = Field(default=None, gt=0, le=50)
+    business_name: Optional[str] = Field(default=None, max_length=120)
+    business_details: Optional[str] = Field(default=None, max_length=400)
+    payment_details: Optional[str] = Field(default=None, max_length=400)
 
 
 @app.get("/api/settings")
@@ -1193,7 +1228,7 @@ def get_settings(user=Depends(allow("dispatcher"))):
         real_use = session.query(models.DispatchRun).filter(models.DispatchRun.status == "COMPLETED").first() is not None
         old = last is None or models.utcnow() - datetime.fromisoformat(last.value) > timedelta(days=7)
         nightly = os.getenv("GREENLOGISTICS_BACKUPS", "") == "nightly"
-        return {"fuel_price_rm": masterdata.fuel_price(session), "last_backup_at": last.value if last else None,
+        return {"fuel_price_rm": masterdata.fuel_price(session), **billing.business(session), "last_backup_at": last.value if last else None,
                 "nightly_backups": nightly, "backup_due": old and real_use and not nightly}
 
 
@@ -1236,11 +1271,18 @@ async def restore_backup(file: UploadFile = File(...), confirm: str = Form(max_l
 
 @app.put("/api/settings")
 def put_settings(body: Settings, user=Depends(allow("dispatcher"))):
-    """The diesel price used for every plan and comparison."""
+    """The diesel price every plan uses, and what is printed on delivery notes and statements. Only what is sent changes."""
     with Session() as session:
-        masterdata.set_fuel_price(session, body.fuel_price_rm)
-    reload_data()
-    return {"fuel_price_rm": body.fuel_price_rm}
+        for k in billing.BUSINESS:
+            if getattr(body, k) is not None:
+                session.merge(models.Setting(key=k, value=getattr(body, k).strip()))
+        session.commit()
+        if body.fuel_price_rm is not None:
+            masterdata.set_fuel_price(session, body.fuel_price_rm)
+        out = {"fuel_price_rm": masterdata.fuel_price(session), **billing.business(session)}
+    if body.fuel_price_rm is not None:
+        reload_data()
+    return out
 
 
 def _save_master(kind: str, body: dict, row_id: Optional[str]):
@@ -1292,6 +1334,59 @@ def report_deliveries(weeks: Optional[int] = Query(None, ge=1, le=260), user=Dep
     # The byte order mark makes Excel read names with accents correctly
     return Response("\ufeff" + text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="greenlogistics-deliveries.csv"'})
+
+
+MONTH = Query(pattern=r"^20\d\d-(0[1-9]|1[0-2])$")  # such as 2026-12, in Malaysia
+
+
+@app.get("/api/statements")
+def list_statements(month: str = MONTH, user=Depends(allow("dispatcher"))):
+    """What each customer received in a month, and what it comes to."""
+    with Session() as session:
+        return billing.statements(session, month)
+
+
+@app.get("/api/statements.csv")
+def download_statements(month: str = MONTH, user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        text = billing.statements_csv(session, month)
+    return Response("\ufeff" + text, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="greenlogistics-{month}.csv"'})
+
+
+@app.get("/api/statements/mine")
+def my_statement(month: str = MONTH, user=Depends(allow("buyer"))):
+    """A shop's own statement."""
+    return _statement(user.customer_id or "", month)
+
+
+@app.get("/api/statements/{customer_id}")
+def get_statement(customer_id: str, month: str = MONTH, user=Depends(allow("dispatcher"))):
+    return _statement(customer_id, month)
+
+
+def _statement(customer_id: str, month: str) -> dict:
+    with Session() as session:
+        c = session.get(models.Customer, customer_id)
+        if c is None:
+            raise HTTPException(status_code=404, detail="No such customer.")
+        return billing.statement(session, c, month)
+
+
+class PriceChange(BaseModel):
+    price_rm: float = Field(ge=0, le=100_000, allow_inf_nan=False)
+
+
+@app.put("/api/orders/{order_id}/price")
+def set_order_price(order_id: int, body: PriceChange, user=Depends(allow("dispatcher"))):
+    """Agree another price for one order, or correct it on a statement."""
+    with Session() as session:
+        o = session.get(models.Order, order_id)
+        if o is None:
+            raise HTTPException(status_code=404, detail="No such order.")
+        o.price_rm = body.price_rm
+        session.commit()
+    return {"id": order_id, "price_rm": body.price_rm}
 
 
 @app.get("/api/forecast")

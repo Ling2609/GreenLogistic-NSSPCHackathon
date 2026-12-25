@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Route as RouteIcon, Navigation, Check, Snowflake, TriangleAlert, CloudOff, Download } from 'lucide-react'
+import { MessageCircle, Phone, Route as RouteIcon, Navigation, Check, Snowflake, TriangleAlert, CloudOff, Download } from 'lucide-react'
 import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Notice } from './ui'
 import { runStatus, num, clock, dayName, today } from './theme'
 import { useAuth } from './auth'
 import { t } from './i18n'
+import { tel, whatsapp } from './phone'
 import { applyTap, readQueue, readRuns, requestFor, writeQueue, writeRuns } from './driverQueue'
 
 const reasons = ['Shop was closed', 'Customer refused the boxes', 'Boxes were damaged or spoiled', "Couldn't reach the place", 'Not enough time']
+const returnReasons = ['Boxes were damaged or spoiled', 'Shop ordered fewer', 'Wrong product', 'Customer refused the boxes']
 const isDone = (s) => s.delivered || s.failed
 
 function directions(stop) {
@@ -18,10 +20,26 @@ function products(stop) {
   return (stop.lines || []).map(l => `${num(l.boxes)} ${l.name || l.sku_id}`).join(', ')
 }
 
+const eta = (run, stop) => new Date(new Date(run.departed_at).getTime() + (stop.drive_h ?? stop.arrival_h) * 3600_000)
+
+// What WhatsApp opens with; the driver can change it before sending
+function message(run, stop) {
+  const values = { place: stop.name, boxes: products(stop) || t('{n} boxes', { n: num(stop.boxes) }) }
+  return run.departed_at && eta(run, stop) > new Date()
+    ? t('Hello {place}, your delivery ({boxes}) should arrive around {time}.', { ...values, time: clock(eta(run, stop)) })
+    : t('Hello {place}, this is about your delivery ({boxes}).', values)
+}
+
 // Who took the boxes, or why nobody could. Opens under the stop so one tap on Delivered stays enough on a normal day.
-function StopDetails({ id, onDeliver, onFail }) {
+function StopDetails({ id, stop, onDeliver, onFail }) {
   const [name, setName] = useState('')
   const [reason, setReason] = useState('')
+  const [back, setBack] = useState({}) // product -> boxes sent back
+  const [why, setWhy] = useState('')
+  const lines = stop.lines || []
+  const returned = lines.map(l => ({ sku_id: l.sku_id, name: l.name, boxes: Number(back[l.sku_id]) || 0 })).filter(x => x.boxes > 0)
+  const total = returned.reduce((n, x) => n + x.boxes, 0)
+  const valid = total > 0 && total < stop.boxes && returned.every(x => Number.isInteger(x.boxes) && x.boxes <= lines.find(l => l.sku_id === x.sku_id).boxes)
   return (
     <details className="stop-details">
       <summary>{t('Add who received it, or report a problem')}</summary>
@@ -32,6 +50,29 @@ function StopDetails({ id, onDeliver, onFail }) {
         </div>
         <button type="button" className="btn btn-sm" disabled={!name.trim()} onClick={() => onDeliver(name.trim())}><Check size={15} aria-hidden="true" /> {t('Delivered to them')}</button>
       </div>
+      {stop.boxes > 1 && (
+        <fieldset className="stop-short">
+          <legend>{t('Some boxes sent back')}</legend>
+          <div className="stop-short-lines">
+            {lines.map(l => (
+              <div key={l.sku_id} className="field">
+                <label htmlFor={`${id}-${l.sku_id}`}>{t('{product}, of {n}', { product: l.name || l.sku_id, n: num(l.boxes) })}</label>
+                <input id={`${id}-${l.sku_id}`} className="input" type="number" min="0" max={l.boxes} step="1" inputMode="numeric" placeholder="0" value={back[l.sku_id] ?? ''} onChange={e => setBack({ ...back, [l.sku_id]: e.target.value })} />
+              </div>
+            ))}
+          </div>
+          <div className="stop-details-row">
+            <div className="field">
+              <label htmlFor={`${id}-back`}>{t('Why they came back')}</label>
+              <select id={`${id}-back`} className="input" value={why} onChange={e => setWhy(e.target.value)}>
+                <option value="">{t('Choose a reason')}</option>
+                {returnReasons.map(r => <option key={r} value={r}>{t(r)}</option>)}
+              </select>
+            </div>
+            <button type="button" className="btn btn-sm" disabled={!valid || !why} onClick={() => onDeliver(name.trim(), { returned, reason: why })}><Check size={15} aria-hidden="true" /> {t('Deliver the rest')}</button>
+          </div>
+        </fieldset>
+      )}
       <div className="stop-details-row">
         <div className="field">
           <label htmlFor={`${id}-why`}>{t("Couldn't deliver")}</label>
@@ -86,11 +127,12 @@ function RunCard({ run, onStart, onDeliver, onFail }) {
                 <strong>{s.name}</strong>
                 <span className="small muted">{products(s) || t('{n} boxes', { n: num(s.boxes) })}</span>
                 {s.delivered && s.delivered_at && <span className="small muted">{t(s.received_by ? '{done} at {time}, received by {name}' : '{done} at {time}', { done: doneWord(i), time: clock(s.delivered_at), name: s.received_by })}</span>}
+                {s.returned && <span className="small is-bad-text">{t('Sent back {boxes}: {reason}', { boxes: products({ lines: s.returned }), reason: t(s.returned_reason) })}</span>}
                 {s.failed && <span className="small is-bad-text">{t('Not delivered: {reason}', { reason: t(s.reason) })}</span>}
                 {!isDone(s) && s.arrival_h != null && (
                   <span className="small muted">
                     {run.departed_at
-                      ? t('Expected around {time}', { time: clock(new Date(new Date(run.departed_at).getTime() + (s.drive_h ?? s.arrival_h) * 3600_000)) })
+                      ? t('Expected around {time}', { time: clock(eta(run, s)) })
                       : t('About {hours} h after leaving', { hours: num(s.drive_h ?? s.arrival_h, 1) })}
                   </span>
                 )}
@@ -107,7 +149,13 @@ function RunCard({ run, onStart, onDeliver, onFail }) {
                   )}
                 </div>
               )}
-              {isNext && !toHub && <StopDetails id={`s-${run.id}-${i}`} onDeliver={name => onDeliver(run, i, name)} onFail={why => onFail(run, i, why)} />}
+              {!isDone(s) && !toHub && s.phone && (rolling || run.status === 'PLANNED') && (
+                <div className="stop-contact">
+                  <a className="btn btn-quiet btn-sm" href={tel(s.phone)}><Phone size={15} aria-hidden="true" /> {t('Call')}<span className="sr-only"> {s.name}</span></a>
+                  <a className="btn btn-quiet btn-sm" href={whatsapp(s.phone, message(run, s))} target="_blank" rel="noreferrer"><MessageCircle size={15} aria-hidden="true" /> WhatsApp<span className="sr-only"> {s.name}</span></a>
+                </div>
+              )}
+              {isNext && !toHub && <StopDetails id={`s-${run.id}-${i}`} stop={s} onDeliver={(name, short) => onDeliver(run, i, name, short)} onFail={why => onFail(run, i, why)} />}
             </li>
           )
         })}
@@ -220,7 +268,7 @@ export default function DriverPage() {
   const report = (r, i, outcome) => {
     const stops = r.stops.map((s, k) => (k === i ? { ...s, ...outcome } : s))
     if (!stops.every(isDone)) {
-      setStatus(outcome.failed ? { ok: true, text: t("Saved: {place} wasn't delivered. The dispatcher can see why.", { place: r.stops[i].name }) } : null)
+      setStatus(outcome.returned ? { ok: true, text: t('Saved: {place} sent back {boxes}. Bring them to the dispatcher.', { place: r.stops[i].name, boxes: products({ lines: outcome.returned }) }) } : outcome.failed ? { ok: true, text: t("Saved: {place} wasn't delivered. The dispatcher can see why.", { place: r.stops[i].name }) } : null)
       return
     }
     const failed = stops.filter(s => s.failed).length
@@ -231,7 +279,7 @@ export default function DriverPage() {
     const then = next ? t('Next: run {run} from {place}.', { run: next.run_code, place: next.origin_name }) : t('That was your last run.')
     setStatus({ ok: true, text: `${t('Run {run} is finished.', { run: r.run_code })} ${how} ${then}` })
   }
-  const deliver = (r, i, name) => { tap(r, 'delivered', { stop: i, received_by: name || null }); report(r, i, { delivered: true }) }
+  const deliver = (r, i, name, short) => { tap(r, 'delivered', { stop: i, received_by: name || null, ...short }); report(r, i, { delivered: true, returned: short?.returned }) }
   const fail = (r, i, reason) => { tap(r, 'failed', { stop: i, reason }); report(r, i, { failed: true }) }
 
   // The server's newest copy, then whatever is still waiting to be sent on top of it

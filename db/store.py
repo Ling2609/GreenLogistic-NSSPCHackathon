@@ -50,6 +50,28 @@ def is_empty(session: Session) -> bool:
     return session.scalar(select(func.count()).select_from(m.VehicleType)) == 0
 
 
+def _tidy(model, rows: list[dict], old: dict) -> list[dict]:
+    """Phone numbers and prices are optional workbook columns. Without them, a shop or product that is clearly the
+    same one as before keeps what was typed into the app."""
+    for r in rows:
+        if model is m.Customer:
+            phone = str(r.get("phone") or "").strip()
+            digits = "".join(ch for ch in phone.removesuffix(".0") if ch.isdigit())
+            if digits and digits[0] != "0" and not digits.startswith("60"):
+                digits = "0" + digits  # a spreadsheet drops the first zero of a number
+            r["phone"] = digits if 7 <= len(digits) <= 15 else None
+        elif model is m.Product:
+            price = pd.to_numeric(r.get("price_rm"), errors="coerce")
+            r["price_rm"] = float(price) if pd.notna(price) and 0 <= price <= 100_000 else None
+        else:
+            return rows
+        key, name, extra = ("customer_id", "customer_name", "phone") if model is m.Customer else ("sku_id", "sku_name", "price_rm")
+        before = old.get((model, r[key]))
+        if r[extra] is None and before and r.get(name) and r[name] == before[0]:
+            r[extra] = before[1]
+    return rows
+
+
 def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
     """Replace farms, products, customers, vehicles, hubs, capacities and imported demand with the dataset's.
     Orders typed into the app, and orders already delivered, are kept (with their ids, which finished runs refer to)
@@ -67,6 +89,8 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
         c.customer_id: {k: getattr(c, k) for k in _columns(m.Customer)}
         for c in session.scalars(select(m.Customer).where(m.Customer.customer_id.in_({o["customer_id"] for o in manual + repeats})))
     }
+    old = {(m.Customer, c.customer_id): (c.customer_name, c.phone) for c in session.scalars(select(m.Customer))}
+    old.update({(m.Product, p.sku_id): (p.sku_name, p.price_rm) for p in session.scalars(select(m.Product))})
     trucks = [{c: getattr(t, c) for c in ("truck_id", "vehicle_type_id", "base", "driver_id", "status")}
               for t in session.scalars(select(m.Truck))]
     session.execute(delete(m.Truck))
@@ -75,7 +99,7 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
 
     counts = {}
     for attr, model in MASTER:
-        rows = _rows(getattr(data, attr), model)
+        rows = _tidy(model, _rows(getattr(data, attr), model), old)
         if rows:
             session.execute(model.__table__.insert(), rows)
         counts[attr] = len(rows)
@@ -119,6 +143,8 @@ def import_dataset(session: Session, data: Dataset, filename: str) -> dict:
         session.add(m.Truck(**t))
     counts["trucks_kept"] = len(kept_trucks)
 
+    from .billing import fill_prices  # billing uses this module's readers
+    fill_prices(session)
     session.add(m.ImportRun(filename=filename, source=data.source, counts=counts))
     session.commit()
     return counts
@@ -188,6 +214,7 @@ def add_order(session: Session, *, customer_id: str, sku_id: str, boxes: int, la
         session.add(m.Customer(customer_id=customer_id, lat=lat, lon=lon, state=state or None))
     order = m.Order(customer_id=customer_id, sku_id=sku_id, boxes=boxes, cold_storage_requested=cold,
                     max_lead_time_h=max_lead_time_h, deliver_on=deliver_on, source="manual")
+    order.price_rm = session.get(m.Product, sku_id).price_rm
     session.add(order)
     session.commit()
     return order
