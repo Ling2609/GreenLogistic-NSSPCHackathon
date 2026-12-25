@@ -25,7 +25,7 @@ Every kind of test the project has, how to run it, and the latest results.
 | Kind | Result |
 | --- | --- |
 | Unit, integration, security, performance | 188 passed. The operations, real-use, every-week, billing and tester-findings tests also passed (103) on PostgreSQL 16 |
-| Browser: all eight files | 44 passed, in two parallel groups |
+| Browser: all eight files | 42 passed, in two parallel groups |
 | Exploratory testing | Five independent testers (driver on a phone, farm and hub, dispatcher, shop, edge cases) reported about 60 problems. The main ones are listed below, and their checks were repeated after the fixes |
 | Random changes | Six people at once planning, cancelling, delivering and undoing at random: boxes on trucks and boxes delivered always matched the orders, with no server errors |
 | Lint and build | Clean |
