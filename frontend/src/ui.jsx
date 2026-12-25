@@ -1,4 +1,6 @@
+import { useEffect, useRef } from 'react'
 import { CountUp } from './motion'
+import { t } from './i18n'
 
 // Small shared components so every page looks the same.
 
@@ -39,14 +41,22 @@ export function Card({ children, flush, className = '', title, aside }) {
   )
 }
 
-export function ErrorBox({ message, onRetry, title = "This didn't load" }) {
+export function ErrorBox({ message, onRetry, title = t("This didn't load") }) {
   return (
     <div className="error-box" role="alert">
       <h3>{title}</h3>
       <p>{message}</p>
-      {onRetry && <button type="button" className="btn btn-quiet" onClick={onRetry}>Try again</button>}
+      {onRetry && <button type="button" className="btn btn-quiet" onClick={onRetry}>{t('Try again')}</button>}
     </div>
   )
+}
+
+// What just happened, or why it didn't. Scrolls itself into view, because on a phone it can be off the screen.
+export function Notice({ status, style }) {
+  const box = useRef(null)
+  useEffect(() => { if (status) box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [status])
+  if (!status) return null
+  return <div ref={box} role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`} style={style}>{status.text}</div>
 }
 
 export function Spinner() {

@@ -26,7 +26,11 @@ def main(argv=None) -> int:
     migrate()
     Session = make_sessionmaker(make_engine())
     with Session() as session:
-        counts = import_dataset(session, data, os.path.basename(args.workbook) if args.workbook else "sample data")
+        try:
+            counts = import_dataset(session, data, os.path.basename(args.workbook) if args.workbook else "sample data")
+        except DataError as e:
+            print(f"Can't import: {e}", file=sys.stderr)
+            return 1
     print("Imported:", ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in counts.items()))
     return 0
 

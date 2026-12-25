@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def aware(dt: datetime | None) -> datetime | None:
+    """SQLite gives back times without a zone; they were stored as UTC."""
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+# Malaysia has one time zone and no daylight saving, so a fixed offset is enough
+MYT = timezone(timedelta(hours=8))
+
+
+def today() -> date:
+    return datetime.now(MYT).date()
 
 
 class Base(DeclarativeBase):
@@ -34,6 +47,7 @@ class Product(Base):
     shelf_life_cold_h: Mapped[float] = mapped_column(Float)
     shelf_life_ambient_h: Mapped[float] = mapped_column(Float)
     spoilage_rate_per_h_after_limit: Mapped[float] = mapped_column(Float)
+    price_rm: Mapped[float | None] = mapped_column(Float)  # what a shop pays for a box
 
 
 class FarmProduct(Base):
@@ -52,6 +66,7 @@ class Customer(Base):
     lat: Mapped[float] = mapped_column(Float)
     lon: Mapped[float] = mapped_column(Float)
     state: Mapped[str | None] = mapped_column(String(60))
+    phone: Mapped[str | None] = mapped_column(String(20))
 
 
 class Hub(Base):
@@ -82,7 +97,8 @@ class VehicleType(Base):
 
 
 class Order(Base):
-    """One order line. Imported Demand rows have source 'import'; orders typed into the app have 'manual'."""
+    """One order line. Imported Demand rows have source 'import'; orders typed into the app have
+    'manual', and those added from a repeat order 'repeat'."""
     __tablename__ = "orders"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.customer_id", ondelete="CASCADE"), index=True)
@@ -92,6 +108,25 @@ class Order(Base):
     max_lead_time_h: Mapped[float] = mapped_column(Float, default=48)
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
     source: Mapped[str] = mapped_column(String(20), default="manual")
+    note: Mapped[str | None] = mapped_column(String(255))  # why it wasn't supplied or delivered
+    price_rm: Mapped[float | None] = mapped_column(Float)  # a box, when it was ordered
+    deliver_on: Mapped[date | None] = mapped_column(Date)  # None: on the next plan
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RepeatOrder(Base):
+    """A shop's usual order: the same boxes on the same weekdays, until someone pauses it."""
+    __tablename__ = "repeat_orders"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.customer_id", ondelete="CASCADE"), index=True)
+    sku_id: Mapped[str] = mapped_column(ForeignKey("products.sku_id", ondelete="CASCADE"))
+    boxes: Mapped[float] = mapped_column(Float)
+    cold: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_lead_time_h: Mapped[float] = mapped_column(Float, default=48)
+    weekdays: Mapped[list] = mapped_column(JSON, default=list)  # 0 is Monday
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    added_until: Mapped[date | None] = mapped_column(Date)  # orders exist for its days up to and including this one
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -102,6 +137,13 @@ class ImportRun(Base):
     source: Mapped[str] = mapped_column(String(20))  # workbook or sample
     counts: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Setting(Base):
+    """A value the dispatcher changes in the app, such as the diesel price."""
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[float | str | dict] = mapped_column(JSON)
 
 
 ROLES = ("dispatcher", "farm_manager", "hub_operator", "buyer", "driver")
@@ -131,7 +173,7 @@ class AuthToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
-ORDER_STATUSES = ("PENDING", "CONFIRMED", "PLANNED", "DISPATCHED", "DELIVERED", "CANCELLED", "UNSERVED")
+ORDER_STATUSES = ("PENDING", "CONFIRMED", "PLANNED", "DISPATCHED", "DELIVERED", "CANCELLED", "UNSERVED", "FAILED")
 TRUCK_STATUSES = ("AVAILABLE", "MAINTENANCE", "OFF_DUTY")
 RUN_STATUSES = ("PLANNED", "DISPATCHED", "COMPLETED")
 
@@ -153,6 +195,7 @@ class DispatchPlan(Base):
     option: Mapped[str] = mapped_column(String(4))
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    for_day: Mapped[date | None] = mapped_column(Date)  # the day its trucks leave
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -176,4 +219,9 @@ class DispatchRun(Base):
     pickups: Mapped[list | None] = mapped_column(JSON, default=list)  # [{farm_id, lines}] loaded at each farm
     truck_id: Mapped[str | None] = mapped_column(ForeignKey("trucks.truck_id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(20), default="PLANNED")
+    co2_kg: Mapped[float | None] = mapped_column(Float)
+    for_day: Mapped[date | None] = mapped_column(Date)
+    leave_within_h: Mapped[float | None] = mapped_column(Float)  # slack before a lead time or shelf life is missed
+    departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
