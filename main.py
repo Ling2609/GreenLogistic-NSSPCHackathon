@@ -10,6 +10,8 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from engine import OPTIONS, SCENARIOS, compare, load_dataset, plan, scenario_by_id
@@ -352,6 +354,14 @@ def _demo_accounts_on() -> bool:
         return False
     with Session() as session:
         return session.query(models.User).filter(models.User.email.like("%@demo.local"), models.User.active.is_(True)).count() > 0
+
+
+@app.get("/api/health")
+def health():
+    """For the host's health check. It never touches the database, so a free database can sleep."""
+    if Session is None:
+        raise HTTPException(status_code=503, detail="The database isn't available.")
+    return {"ok": True}
 
 
 @app.get("/api/status")
@@ -1187,3 +1197,24 @@ def get_imports(user=Depends(allow("dispatcher"))):
         return []
     with Session() as session:
         return store.import_history(session)
+
+
+# One service for everything: when GREENLOGISTICS_WEB names the built dashboard, serve it here too.
+# With Docker Compose nginx does this instead (frontend/nginx.conf); keep the headers the same.
+WEB_DIR = os.getenv("GREENLOGISTICS_WEB", "")
+if WEB_DIR:
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    _WEB_ROOT = os.path.realpath(WEB_DIR)
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def dashboard(path: str):
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        file = os.path.realpath(os.path.join(_WEB_ROOT, path))
+        inside = file.startswith(_WEB_ROOT + os.sep) and os.path.isfile(file)
+        fixed = inside and path.startswith("assets/")  # these names change with their content
+        return FileResponse(file if inside else os.path.join(_WEB_ROOT, "index.html"), headers={
+            "Cache-Control": "public, max-age=31536000, immutable" if fixed else "no-cache",
+            "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+        })

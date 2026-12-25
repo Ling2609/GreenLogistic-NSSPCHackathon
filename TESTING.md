@@ -22,13 +22,14 @@ Every kind of test the project has, how to run it, and the latest results.
 
 | Kind | Result |
 | --- | --- |
-| Unit, integration, security, performance | 111 passed. The operations and real-use tests also passed on PostgreSQL 16 |
+| Unit, integration, security, performance | 115 passed. The operations and real-use tests also passed on PostgreSQL 16 |
 | Browser: all five files | 31 passed, in two parallel groups |
 | Lint and build | Clean |
 | Load (23 December, not repeated since): 20 people at once for 30 s, about 27 requests a second | 0 errors in 838 requests. p95 under 2 s for every request type, including Option C hub plans |
 | Nightly backup script | Run against PostgreSQL 16: writes a readable copy, removes old ones only after that, and keeps the last good copy when the database can't be reached |
 | First start | Setup code, first account and **Start empty** done once by hand in a browser |
 | Not run | The Docker Compose stack itself, including Caddy: only its configuration was checked |
+| Free hosting | The one-service setup on PostgreSQL 16, slowed to a tenth of a processor: first start 15 s, options for 54 orders priced in about 10 s, 195 MB of memory, and it recovers when the database drops its connections. Not yet deployed on Render or Neon |
 | Backup and restore | The README's `pg_dump` and `pg_restore` options brought back every order and account |
 
 ## Problems the tests found, now fixed
