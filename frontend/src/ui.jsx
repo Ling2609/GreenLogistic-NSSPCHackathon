@@ -34,7 +34,7 @@ export function Card({ children, flush, className = '', title, aside }) {
   return (
     <section className={`card ${flush ? 'card-flush' : ''} ${className}`}>
       {title && (flush
-        ? <div className="card-head"><h2>{title}</h2>{aside && <span>{aside}</span>}</div>
+        ? <div className="card-head"><h2>{title}</h2>{aside && (typeof aside === 'string' ? <span>{aside}</span> : <div className="card-actions">{aside}</div>)}</div>
         : <h2>{title}</h2>)}
       {children}
     </section>

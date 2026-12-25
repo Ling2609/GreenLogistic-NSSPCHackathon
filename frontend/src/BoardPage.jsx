@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ClipboardList, FileText, Send, CheckCheck, Printer, Truck, Undo2 } from 'lucide-react'
 import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
+import StopDetails from './StopDetails'
 import { can, useAuth } from './auth'
-import { optionNames, optionHints, runStatus, rm, num, dayName, today } from './theme'
+import { optionNames, optionHints, runStatus, rm, num, clock, dayName, today } from './theme'
 
 const legLabel = { direct: 'Delivery', linehaul: 'Farms to hub', lastmile: 'Hub to customers' }
 const nextStep = { PLANNED: ['DISPATCHED', 'Send out'], DISPATCHED: ['COMPLETED', 'Mark delivered'] }
@@ -64,10 +65,41 @@ function Step({ n, title, state, children }) {
   )
 }
 
-function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
+// One stop at a time, for a driver who reports by phone call instead of in the app
+function StopsPanel({ run, busy, onStop }) {
+  const [drafts, setDrafts] = useState({})
+  return (
+    <ol className="driver-stops board-stops">
+      {run.stops.map((s, i) => (
+        <li key={i} className={s.delivered || s.failed ? 'is-done' : ''}>
+          <span className="stop-n" aria-hidden="true">{s.failed ? '!' : s.delivered ? '✓' : i + 1}</span>
+          <div className="driver-stop-body">
+            <strong>{s.name}</strong>
+            <span className="small muted">{(s.lines || []).map(l => `${num(l.boxes)} ${l.name}`).join(', ')}{s.phone && `, ${s.phone}`}</span>
+            {s.delivered && <span className="small muted">Delivered{s.delivered_at && ` at ${clock(s.delivered_at)}`}{s.received_by && `, received by ${s.received_by}`}</span>}
+            {s.failed && <span className="small is-bad-text">Not delivered: {s.reason}</span>}
+          </div>
+          {!s.delivered && !s.failed && run.status === 'DISPATCHED' && (
+            <div className="driver-stop-actions">
+              <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={() => onStop(run, s, i, 'delivered', {})}>Delivered<span className="sr-only"> to {s.name}</span></button>
+            </div>
+          )}
+          {!s.failed && !s.returned && (run.status === 'DISPATCHED' || s.delivered) && (
+            <StopDetails id={`b-${run.id}-${i}`} stop={s} draft={drafts[i]} onDraft={d => setDrafts(x => ({ ...x, [i]: d }))}
+              onDeliver={(name, short) => onStop(run, s, i, 'delivered', { received_by: name || null, ...(short && { returned: Object.fromEntries(short.returned.map(x => [x.sku_id, x.boxes])), reason: short.reason }) })}
+              onFail={reason => onStop(run, s, i, 'failed', { reason })} />
+          )}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick, onStop }) {
+  const [opened, setOpened] = useState(null) // the run whose stops are shown
   return (
     <div className="table-wrap">
-      <table className="table table-cards">
+      <table className="table table-cards runs-table">
         <thead>
           <tr><th>Run</th><th>What</th><th>From</th><th>Stops</th><th>Truck</th><th className="num">Boxes</th><th className="num">km</th><th className="num">Leave within</th><th>Status</th><th><span className="sr-only">Action</span></th></tr>
         </thead>
@@ -77,7 +109,8 @@ function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
             const failed = r.stops.filter(s => s.failed)
             const short = r.stops.filter(s => s.returned)
             return (
-              <tr key={r.id}>
+              <Fragment key={r.id}>
+              <tr>
                 <td><strong>{r.run_code}</strong></td>
                 <td data-label="What">{legLabel[r.leg]}<div className="small muted">{r.destination_name}</div></td>
                 <td data-label="From">{r.leg === 'linehaul' ? r.pickups.map(p => p.name).join(', ') : r.origin_name}</td>
@@ -94,12 +127,16 @@ function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
                   {failed.map((s, i) => <div key={i} className="small is-bad-text">{s.name}: {s.reason}</div>)}
                   {short.map((s, i) => <div key={i} className="small is-bad-text">{s.name} sent back {s.returned.map(x => `${num(x.boxes)} ${x.name}`).join(', ')}: {s.returned_reason}</div>)}
                 </td>
-                <td className="row-actions">{manager && nextStep[r.status] && (
+                <td className="row-actions">{manager && r.leg !== 'linehaul' && r.status !== 'PLANNED' && (
+                  <button type="button" className="btn btn-quiet btn-sm no-print" aria-expanded={opened === r.id} onClick={() => setOpened(opened === r.id ? null : r.id)}>Stops<span className="sr-only"> of run {r.run_code}</span></button>
+                )}{manager && nextStep[r.status] && (
                   <button type="button" className="btn btn-quiet btn-sm no-print" disabled={busy === r.id || (r.status === 'PLANNED' && !r.truck_id)} aria-busy={busy === r.id} onClick={() => onAdvance(r)}>
                     {busy === r.id && <Spinner />} {r.status === 'DISPATCHED' && r.leg === 'linehaul' ? 'Mark arrived' : nextStep[r.status][1]}
                   </button>
                 )}</td>
               </tr>
+              {opened === r.id && <tr className="stops-row no-print"><td colSpan={10}><StopsPanel run={r} busy={busy === r.id} onStop={onStop} /></td></tr>}
+              </Fragment>
             )
           })}
         </tbody>
@@ -112,8 +149,7 @@ function RunsTable({ runs, late, manager, fleet, busy, onAdvance, onPick }) {
 export default function BoardPage() {
   const { user } = useAuth()
   const manager = can.manage(user)
-  const latest = useApi('/api/dispatch/latest')
-  const open = useApi('/api/runs/open')
+  const open = useApi('/api/dispatch/open')
   const orders = useApi('/api/orders')
   const trucks = useApi('/api/trucks')
   const catalog = useApi('/api/catalog')
@@ -128,32 +164,32 @@ export default function BoardPage() {
 
   const counts = {}
   ;(orders.data || orders.previous || []).forEach(o => { counts[o.status] = (counts[o.status] || 0) + 1 })
-  const plan = latest.data || latest.previous
-  const older = (open.data || open.previous || []).filter(r => !plan || r.plan_id !== plan.id)
+  // Every plan with trucks still to finish, the earliest day first, then today's finished ones
+  const plans = open.data || open.previous || []
+  const [printing, setPrinting] = useState(null)
   const best = preview.data?.cheapest
   const chosen = option || best || 'B'
-  const runs = plan?.runs || []
+  const runs = plans.flatMap(p => p.runs)
   const waiting = runs.filter(r => r.status === 'PLANNED' && r.truck_id)
   const rolling = runs.filter(r => r.status === 'DISPATCHED')
 
   const fleet = trucks.data && catalog.data
     ? { trucks: trucks.data, types: Object.fromEntries(catalog.data.vehicles.map(v => [v.vehicle_type_id, v])) } : null
-  const untouched = runs.length > 0 && runs.every(r => r.status === 'PLANNED')
-  const late = tooLate([...older, ...runs].sort((a, b) => (b.status === 'DISPATCHED') - (a.status === 'DISPATCHED')))
+  const late = tooLate([...runs].sort((a, b) => (b.status === 'DISPATCHED') - (a.status === 'DISPATCHED')))
   const noTrucks = runs.filter(r => r.status === 'PLANNED' && !r.truck_id).length
 
-  useAutoRefresh(() => { latest.refresh(); open.refresh(); orders.refresh() })
-  const refresh = () => { latest.refresh(); open.refresh(); orders.refresh(); setPreviewKey(k => k + 1) }
+  useAutoRefresh(() => { open.refresh(); orders.refresh() })
+  const refresh = () => { open.refresh(); orders.refresh(); setPreviewKey(k => k + 1) }
   const run = async (fn, key) => {
     setBusy(key)
     setStatus(null)
     try {
       await fn()
-      refresh()
     } catch (err) {
       setStatus({ ok: false, text: err.message })
     } finally {
       setBusy(null)
+      refresh() // after an error too: someone else may have changed the plan
     }
   }
 
@@ -169,31 +205,42 @@ export default function BoardPage() {
     setOption(null)
   }, 'dispatch')
 
-  const advance = (r) => run(() => apiFetch(`/api/runs/${r.id}`, jsonBody('PATCH', { status: nextStep[r.status][0] })), r.id)
+  const advance = (r) => {
+    const left = r.stops.filter(s => !s.delivered && !s.failed).length
+    if (r.status === 'DISPATCHED' && r.leg !== 'linehaul'
+      && !window.confirm(`Mark ${left === 1 ? 'the last open stop' : `all ${left} open stops`} of run ${r.run_code} as delivered? The boxes go on the customers' statements. If a stop failed or boxes came back, use Stops instead.`)) return
+    if (r.status === 'PLANNED' && r.for_day > today() && !window.confirm(`Run ${r.run_code} is for ${dayName(r.for_day)}. Send it out now?`)) return
+    move(r)
+  }
+  const stop = (r, s, i, what, body) => run(() => apiFetch(`/api/runs/${r.id}/stops/${i}/${what}`, jsonBody('POST', { ...body, key: s.key })), r.id)
+  const print = (id) => { setPrinting(id); setTimeout(() => { window.print(); setPrinting(null) }) }
+  const move = (r) => run(() => apiFetch(`/api/runs/${r.id}`, jsonBody('PATCH', { status: nextStep[r.status][0] })), r.id)
   const pickTruck = (r, truck_id) => run(() => apiFetch(`/api/runs/${r.id}/truck`, jsonBody('PUT', { truck_id })), r.id)
-  const undo = () => {
-    if (!window.confirm(`Undo plan ${plan.id}? Its ${runs.length} runs are removed and the orders go back to confirmed.`)) return
+  const undo = (plan) => {
+    if (!window.confirm(`Undo plan ${plan.id}? Its ${plan.runs.length} runs are removed and the orders go back to confirmed.`)) return
     run(async () => {
       const r = await apiFetch(`/api/dispatch/${plan.id}`, { method: 'DELETE' })
       setStatus({ ok: true, text: r.message })
     }, 'undo')
   }
-  const sendAll = () => {
-    if (!window.confirm(`${planLater ? `This plan is for ${dayName(plan.for_day)}. ` : ''}Send out every run that can leave now? Their orders show as on the road.`)) return
+  const isLater = (plan) => plan.for_day && plan.for_day > today()
+  const sendAll = (plan) => {
+    if (!window.confirm(`${isLater(plan) ? `This plan is for ${dayName(plan.for_day)}. ` : ''}Send out every run that can leave now? Their orders show as on the road.`)) return
     run(async () => {
       const r = await apiFetch(`/api/dispatch/${plan.id}/send`, { method: 'POST' })
       setStatus({
         ok: r.sent > 0,
         text: `${r.sent ? `Sent out ${r.sent} ${r.sent === 1 ? 'run' : 'runs'}.` : 'No run can leave yet.'}${r.held.length ? ` ${r.held.length} still ${r.held.length === 1 ? 'waits' : 'wait'}. ${r.held[0]}` : ''}`,
       })
-    }, 'sendall')
+    }, `send${plan.id}`)
   }
 
   const pending = counts.PENDING || 0
   const allConfirmed = (orders.data || orders.previous || []).filter(o => o.status === 'CONFIRMED')
   const confirmed = allConfirmed.filter(o => !o.deliver_on || o.deliver_on <= day).length
   const later = allConfirmed.length - confirmed
-  const planLater = plan?.for_day && plan.for_day > today()
+  const plan = plans.at(-1) // whether there is any plan yet
+  const toSend = plans.filter(p => p.runs.some(r => r.status === 'PLANNED' && r.truck_id))
   const stepState = (n) => {
     if (n === 1) return pending ? 'now' : 'done'
     if (n === 2) return confirmed ? 'now' : (plan ? 'done' : 'later')
@@ -247,13 +294,13 @@ export default function BoardPage() {
               {waiting.length || rolling.length ? (
                 <>
                   <p>{waiting.length} {waiting.length === 1 ? 'run is' : 'runs are'} ready to leave, {rolling.length} on the road. Runs are listed in the order they should leave, most perishable first. A truck with several runs takes them one after another.</p>
-                  {waiting.length > 0 && (
-                    <button type="button" className="btn btn-sm" disabled={busy === 'sendall'} aria-busy={busy === 'sendall'} onClick={sendAll}>
-                      {busy === 'sendall' ? <Spinner /> : <Truck size={15} aria-hidden="true" />} Send out all that can leave
+                  {toSend.map(p => (
+                    <button key={p.id} type="button" className={`btn btn-sm send-plan ${isLater(p) ? 'btn-quiet' : ''}`} disabled={busy === `send${p.id}`} aria-busy={busy === `send${p.id}`} onClick={() => sendAll(p)}>
+                      {busy === `send${p.id}` ? <Spinner /> : <Truck size={15} aria-hidden="true" />} Send out all that can leave{toSend.length > 1 && ` on plan ${p.id}`}{isLater(p) && `, for ${dayName(p.for_day)}`}
                     </button>
-                  )}
+                  ))}
                 </>
-              ) : <p className="muted">{plan ? 'All runs on this plan are done.' : 'Runs show here once you plan.'}</p>}
+              ) : <p className="muted">{plan ? 'All runs are done.' : 'Runs show here once you plan.'}</p>}
             </Step>
           </ol>
           <Notice status={status} style={{ marginTop: 14 }} />
@@ -262,6 +309,11 @@ export default function BoardPage() {
               <span>{noTrucks} {noTrucks === 1 ? 'run has' : 'runs have'} no truck. Pick one in the table, or free one up on <Link to="/fleet">Fleet</Link>.</span>
             </div>
           )}
+          {plans.flatMap(p => p.short_supply || []).filter((s, i, all) => all.findIndex(x => x.farm_id === s.farm_id && x.sku_id === s.sku_id && x.day === s.day) === i).map(s => (
+            <div key={`${s.farm_id} ${s.sku_id} ${s.day}`} className="notice is-bad" style={{ marginTop: 14 }}>
+              <span>{s.farm_name} lowered its supply of {s.sku_name} to {num(s.has)} {s.has === 1 ? 'box' : 'boxes'}, but trucks should collect {num(s.planned)} {dayName(s.day)}. Call the farm, then undo the plan and plan again, or cancel some orders.</span>
+            </div>
+          ))}
           {late.size > 0 && (
             <div className="notice is-warn" style={{ marginTop: 14 }}>
               <span>{late.size} {late.size === 1 ? 'run' : 'runs'} would arrive late because the truck has other runs first. Pick a freer truck, or add one on <Link to="/fleet">Fleet</Link>.</span>
@@ -285,22 +337,19 @@ export default function BoardPage() {
         </Card>
       )}
 
-      {latest.error && <ErrorBox message={latest.error} onRetry={latest.reload} />}
-      {!plan && !latest.loading && !latest.error && <Card><p className="muted" style={{ margin: 0 }}>No truck plan yet.</p></Card>}
-      {plan && (
-        <Card flush title={`Plan ${plan.id}: ${optionNames[plan.option]}${planLater ? `, for ${dayName(plan.for_day)}` : ''}`}
-          aside={<span className="plan-aside">{new Date(plan.created_at).toLocaleString()}, {rm(plan.summary.cost_rm)}, {plan.runs.length} runs
-            <button type="button" className="btn btn-quiet btn-sm no-print" onClick={() => window.print()}><Printer size={14} aria-hidden="true" /> Print run sheet</button>
-            {manager && <Link className="btn btn-quiet btn-sm no-print" to={`/delivery-notes/${plan.id}`}><FileText size={14} aria-hidden="true" /> Delivery notes</Link>}
-            {manager && untouched && <button type="button" className="btn btn-quiet btn-sm no-print" disabled={busy === 'undo'} aria-busy={busy === 'undo'} onClick={undo}><Undo2 size={14} aria-hidden="true" /> Undo plan</button>}</span>}>
-          <RunsTable late={late} runs={plan.runs} manager={manager} fleet={fleet} busy={busy} onAdvance={advance} onPick={pickTruck} />
+      {open.error && <ErrorBox message={open.error} onRetry={open.reload} />}
+      {!plan && !open.loading && !open.error && <Card><p className="muted" style={{ margin: 0 }}>No truck plan yet.</p></Card>}
+      {plans.map(p => (
+        <Card key={p.id} flush className={printing && printing !== p.id ? 'no-print' : ''} title={`Plan ${p.id}: ${optionNames[p.option]}${isLater(p) ? `, for ${dayName(p.for_day)}` : ''}`}
+          aside={<>
+            <span className="plan-aside">{new Date(p.created_at).toLocaleString()}, {rm(p.summary.cost_rm)}, {p.runs.length} runs</span>
+            <button type="button" className="btn btn-quiet btn-sm no-print" onClick={() => print(p.id)}><Printer size={14} aria-hidden="true" /> Print run sheet</button>
+            {manager && <Link className="btn btn-quiet btn-sm no-print" to={`/delivery-notes/${p.id}`}><FileText size={14} aria-hidden="true" /> Delivery notes</Link>}
+            {manager && p.runs.every(r => r.status === 'PLANNED') && <button type="button" className="btn btn-quiet btn-sm no-print" disabled={busy === 'undo'} aria-busy={busy === 'undo'} onClick={() => undo(p)}><Undo2 size={14} aria-hidden="true" /> Undo plan</button>}
+          </>}>
+          <RunsTable late={late} runs={p.runs} manager={manager} fleet={fleet} busy={busy} onAdvance={advance} onPick={pickTruck} onStop={stop} />
         </Card>
-      )}
-      {older.length > 0 && (
-        <Card flush title="Still open from earlier plans" aside={`${older.length} runs`}>
-          <RunsTable late={late} runs={older} manager={manager} fleet={fleet} busy={busy} onAdvance={advance} onPick={pickTruck} />
-        </Card>
-      )}
+      ))}
     </Page>
   )
 }

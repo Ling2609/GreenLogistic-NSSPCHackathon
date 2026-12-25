@@ -7,14 +7,18 @@ import tempfile
 import threading
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, ValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel as PydanticModel
+from pydantic import ConfigDict, Field, StringConstraints, ValidationError
+from sqlalchemy.exc import DataError as BadValue
+from sqlalchemy.exc import IntegrityError
 
 from engine import OPTIONS, SCENARIOS, compare, load_dataset, plan, scenario_by_id
 from engine.data import DataError
@@ -22,7 +26,7 @@ from engine.routing import solver_name
 from engine import geo
 from engine.hubs import candidate_hubs
 from db import models
-from db.session import database_url, make_engine, make_sessionmaker, migrate
+from db.session import changing, database_url, make_engine, make_sessionmaker, migrate
 from db import store
 from db import auth
 from db import lifecycle
@@ -48,6 +52,40 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class BaseModel(PydanticModel):
+    """What people send: spaces around it don't count, so a name of only spaces is empty, and NaN isn't a number."""
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+
+
+Password = Annotated[str, StringConstraints(strip_whitespace=False)]
+
+
+def _what_is_wrong(e: dict) -> str:
+    field = next((str(x) for x in reversed(e["loc"]) if isinstance(x, str) and x not in ("body", "query", "path")), "")
+    return f"Check the {field.replace('_', ' ')}: {e['msg'][:1].lower()}{e['msg'][1:]}." if field else f"{e['msg']}."
+
+
+@app.exception_handler(RequestValidationError)
+async def _bad_request(_request: Request, e: RequestValidationError):
+    """One sentence instead of a list, because the pages show it as it is."""
+    text = _what_is_wrong(e.errors()[0]).encode("utf-8", "replace").decode()
+    return JSONResponse({"detail": text}, status_code=422)
+
+
+async def _bad_value(_request: Request, _e: Exception):
+    return JSONResponse({"detail": "One of these values can't be saved. Check them and try again."}, status_code=422)
+
+
+for _error in (BadValue, OverflowError, UnicodeEncodeError):  # a number or a character the database can't hold
+    app.add_exception_handler(_error, _bad_value)
+
+
+@app.exception_handler(IntegrityError)
+async def _just_changed(_request: Request, _e: IntegrityError):
+    return JSONResponse({"detail": "Someone else changed this at the same moment. Refresh the page and try again."}, status_code=409)
+
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
@@ -170,7 +208,7 @@ def allow(*roles):
 
 class Login(BaseModel):
     email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=1, max_length=200)
+    password: Password = Field(min_length=1, max_length=200)
 
 
 # Slow down password guessing: after LOGIN_MAX_FAILS wrong passwords for one email within
@@ -206,7 +244,7 @@ class FirstAccount(BaseModel):
     code: str = Field(max_length=40)
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=8, max_length=200)
+    password: Password = Field(min_length=8, max_length=200)
 
 
 _setup_lock = threading.Lock()
@@ -250,8 +288,8 @@ def me(user=Depends(current_user)):
 class NewUser(BaseModel):
     email: str = Field(min_length=3, max_length=255)
     name: str = Field(min_length=1, max_length=120)
-    role: str
-    password: str = Field(min_length=8, max_length=200)
+    role: str = Field(max_length=20)
+    password: Password = Field(min_length=8, max_length=200)
     farm_id: Optional[str] = None
     hub_id: Optional[str] = None
     customer_id: Optional[str] = None
@@ -265,7 +303,7 @@ def list_users(user=Depends(allow("dispatcher"))):
 
 @app.post("/api/users")
 def add_user(body: NewUser, user=Depends(allow("dispatcher"))):
-    with Session() as session:
+    with changing(Session) as session:
         try:
             created = auth.create_user(session, **body.model_dump())
         except ValueError as e:
@@ -275,15 +313,20 @@ def add_user(body: NewUser, user=Depends(allow("dispatcher"))):
 
 class UserUpdate(BaseModel):
     active: Optional[bool] = None
-    password: Optional[str] = Field(default=None, min_length=8, max_length=200)
+    password: Optional[Password] = Field(default=None, min_length=8, max_length=200)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    role: Optional[str] = Field(default=None, max_length=20)
+    farm_id: Optional[str] = None
+    hub_id: Optional[str] = None
+    customer_id: Optional[str] = None
 
 
 @app.patch("/api/users/{user_id}")
 def update_user(user_id: int, body: UserUpdate, user=Depends(allow("dispatcher"))):
-    """Turn an account on or off, or set a new password for someone who forgot theirs."""
-    if user_id == user.id and body.active is False:
-        raise HTTPException(status_code=422, detail="You can't turn off your own account.")
-    with Session() as session:
+    """Turn an account on or off, correct its name, role or link, or set a new password for someone who forgot theirs."""
+    if user_id == user.id and (body.active is False or body.role not in (None, user.role)):
+        raise HTTPException(status_code=422, detail="You can't turn off your own account or change its role.")
+    with changing(Session) as session:
         target = session.get(models.User, user_id)
         if target is None:
             raise HTTPException(status_code=404, detail="No such account.")
@@ -291,6 +334,16 @@ def update_user(user_id: int, body: UserUpdate, user=Depends(allow("dispatcher")
             target.active = body.active
         if body.password:
             target.password_hash = auth.hash_password(body.password)
+            _failed_logins.pop(target.email, None)
+        if body.name:
+            target.name = body.name
+        sent = body.model_dump(include={"farm_id", "hub_id", "customer_id"}, exclude_unset=True)
+        if body.role or sent:
+            old = {k: getattr(target, k) for k in ("farm_id", "hub_id", "customer_id")}
+            try:
+                auth.link(session, target, body.role or target.role, **{**old, **sent})
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e)) from None
         if body.active is False or body.password:
             # Signed-in sessions end, so the old password (or a turned-off account) stops working everywhere
             session.query(models.AuthToken).filter(models.AuthToken.user_id == user_id).delete()
@@ -299,8 +352,8 @@ def update_user(user_id: int, body: UserUpdate, user=Depends(allow("dispatcher")
 
 
 class PasswordChange(BaseModel):
-    current_password: str = Field(min_length=1, max_length=200)
-    new_password: str = Field(min_length=8, max_length=200)
+    current_password: Password = Field(min_length=1, max_length=200)
+    new_password: Password = Field(min_length=8, max_length=200)
 
 
 @app.post("/api/auth/password")
@@ -321,8 +374,8 @@ def get_scenario(scenario: str, **overrides):
         raise HTTPException(status_code=404, detail=f"Unknown scenario {scenario}.") from None
     for key in ("demand_mult", "time_mult", "yield_shock", "fuel_price_rm", "deliveries_per_week"):
         value = overrides.get(key)
-        if value is not None and value <= 0:
-            raise HTTPException(status_code=422, detail=f"{key} must be greater than 0.")
+        if value is not None and not 0 < value <= 1000:  # NaN fails this too
+            raise HTTPException(status_code=422, detail=f"{key} must be greater than 0 and at most 1000.")
     return _todays(base).with_overrides(**overrides)
 
 
@@ -392,21 +445,28 @@ def get_scenarios():
     return {"scenarios": [asdict(s) for s in _presets()], "options": OPTIONS}
 
 
+def _records(df) -> list[dict]:
+    return [{k: None if v != v else v for k, v in row.items()} for row in df.to_dict(orient="records")]
+
+
 @app.get("/api/catalog")
 def get_catalog(user=Depends(current_user)):
+    """What forms and lists choose from. Shops see the products and their own address, not each other's."""
     data = require_data()
     region = data.region_col
+    planner = user.role in PLANNERS
+    customers = data.customers if planner else data.customers[data.customers["customer_id"] == (user.customer_id or "")]
     return {
         "products": [{k: None if v != v else v for k, v in p.items() if k != "price_rm" or user.role in ("dispatcher", "buyer")}
                      for p in data.products.to_dict(orient="records")],
         "customers": [{**c, "customer_name": c.get("customer_name") or c["customer_id"]} for c in
-                      data.customers.reindex(columns=["customer_id", "customer_name", "lat", "lon", region])
+                      customers.reindex(columns=["customer_id", "customer_name", "lat", "lon", region])
                       .rename(columns={region: "state"}).astype(object).where(lambda df: df.notna(), None)
                       .to_dict(orient="records")],
-        "regions": sorted(str(r) for r in data.customers[region].dropna().unique()),
-        "farms": data.farms.to_dict(orient="records"),
-        "vehicles": data.vehicles.to_dict(orient="records"),
-        "hubs": [asdict(h) for h in candidate_hubs(data)],
+        "regions": sorted(str(r) for r in customers[region].dropna().unique()),
+        "farms": _records(data.farms) if planner else [],
+        "vehicles": _records(data.vehicles) if planner else [],
+        "hubs": [asdict(h) for h in candidate_hubs(data)] if planner else [],
     }
 
 
@@ -546,7 +606,8 @@ def add_repeat_orders():
 
 def _repeats_changed():
     global _repeats_done
-    _repeats_done = None
+    with _repeats_lock:  # after a fill that is running now, which may not have seen the change
+        _repeats_done = None
     add_repeat_orders()
 
 
@@ -567,7 +628,7 @@ def get_orders(user=Depends(current_user)):
             "sku_id": o.sku_id, "sku_name": sname or o.sku_id, "boxes": o.boxes,
             "cold_storage_requested": int(o.cold_storage_requested), "max_lead_time_h": o.max_lead_time_h,
             "status": o.status, "source": o.source, "created_at": o.created_at.isoformat(),
-            "note": o.note, "delivered_at": models.aware(o.delivered_at).isoformat() if o.delivered_at else None,
+            "note": o.note, "split_from": o.split_from, "delivered_at": models.aware(o.delivered_at).isoformat() if o.delivered_at else None,
             **({"price_rm": o.price_rm} if user.role in ("dispatcher", "buyer") else {}),
             "tracking": where.get(o.id), "deliver_on": o.deliver_on.isoformat() if o.deliver_on else None,
         } for o, state, cname, sname in rows]
@@ -583,6 +644,24 @@ class NewOrder(BaseModel):
     cold: bool = False
     max_lead_time_h: float = Field(default=48, gt=0, le=720)
     deliver_on: Optional[date] = None  # leave out for the next plan
+    request_id: Optional[str] = Field(default=None, max_length=40)  # the same on a retry, so an order isn't added twice
+    expected_price_rm: Optional[float] = None  # the price the person saw
+
+
+def _sent_before(session, model, request_id: Optional[str], customer_id: str):
+    """The order a form already added, when its answer got lost and the person tries again."""
+    if not request_id:
+        return None
+    return session.query(model).filter(model.request_id == request_id, model.customer_id == customer_id).first()
+
+
+def _check_price(session, sent: PydanticModel, sku_id: str):
+    if "expected_price_rm" not in sent.model_fields_set:
+        return
+    product = session.get(models.Product, sku_id.upper())
+    if product is not None and product.price_rm != sent.expected_price_rm:
+        now = "no price" if product.price_rm is None else f"RM {product.price_rm:.2f} a box"
+        raise HTTPException(status_code=409, detail=f"The price of {product.sku_name or sku_id} just changed: it's now {now}. Check it and send the order again.")
 
 
 def _check_day(day: Optional[date]):
@@ -594,7 +673,7 @@ def _check_day(day: Optional[date]):
 def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))):
     require_data()
     _check_day(order.deliver_on)
-    with Session() as session:
+    with changing(Session) as session:
         if user.role == "buyer":
             # A buyer orders for their own shop, at its saved location
             own = session.get(models.Customer, user.customer_id or "")
@@ -607,7 +686,10 @@ def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))
         elif order.lat is None or order.lon is None:
             raise HTTPException(status_code=422, detail=f"{order.customer_id} isn't a customer yet. Add them on the Customers page first.")
         try:
-            saved = store.add_order(session, **order.model_dump())
+            saved = _sent_before(session, models.Order, order.request_id, order.customer_id.upper())
+            if saved is None:
+                _check_price(session, order, order.sku_id)
+                saved = store.add_order(session, **order.model_dump(exclude={"expected_price_rm"}))
         except DataError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
     reload_data()
@@ -624,6 +706,8 @@ class RepeatIn(BaseModel):
     cold: bool = False
     max_lead_time_h: float = Field(default=48, gt=0, le=720)
     weekdays: list[int] = Field(min_length=1, max_length=7)  # 0 is Monday
+    request_id: Optional[str] = Field(default=None, max_length=40)
+    expected_price_rm: Optional[float] = None
 
 
 class RepeatEdit(BaseModel):
@@ -636,6 +720,13 @@ def _weekdays(days: list[int]) -> list[int]:
     if any(not 0 <= d <= 6 for d in days):
         raise HTTPException(status_code=422, detail="Pick weekdays from Monday (0) to Sunday (6).")
     return sorted(set(days))
+
+
+def _check_days_free(session, customer_id: str, product, days: list[int], but: Optional[int] = None):
+    if taken := repeats.same_days(session, customer_id, product.sku_id, days, but):
+        names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+        raise HTTPException(status_code=422, detail=f"{product.sku_name or product.sku_id} already repeats on {', '.join(names[d] for d in taken)}. "
+                            "Change that repeat order instead.")
 
 
 def _own_repeat(session, repeat_id: int, user):
@@ -659,7 +750,7 @@ def list_repeats(user=Depends(allow("dispatcher", "buyer"))):
 def add_repeat(body: RepeatIn, user=Depends(allow("dispatcher", "buyer"))):
     """The same order every week on chosen weekdays. It joins the order list two days ahead, waiting to be confirmed."""
     days = _weekdays(body.weekdays)
-    with Session() as session:
+    with changing(Session) as session:
         customer = session.get(models.Customer, (user.customer_id or "") if user.role == "buyer" else body.customer_id.strip().upper())
         product = session.get(models.Product, body.sku_id.strip().upper())
         if customer is None:
@@ -667,12 +758,18 @@ def add_repeat(body: RepeatIn, user=Depends(allow("dispatcher", "buyer"))):
                                 if user.role == "buyer" else "Choose a customer from the list.")
         if product is None:
             raise HTTPException(status_code=422, detail="Choose a product from the list.")
-        row = models.RepeatOrder(customer_id=customer.customer_id, sku_id=product.sku_id, boxes=body.boxes, weekdays=days,
+        if sent := _sent_before(session, models.RepeatOrder, body.request_id, customer.customer_id):
+            return {**repeats.as_dict(sent, lifecycle.place_names(session)), "added_for": repeats.next_days(session, sent)}
+        _check_days_free(session, customer.customer_id, product, days)
+        _check_price(session, body, product.sku_id)
+        row = models.RepeatOrder(customer_id=customer.customer_id, request_id=body.request_id, sku_id=product.sku_id, boxes=body.boxes, weekdays=days,
                                  cold=body.cold or bool(product.cold_required), max_lead_time_h=body.max_lead_time_h)
         session.add(row)
         session.commit()
         out = repeats.as_dict(row, lifecycle.place_names(session))
     _repeats_changed()
+    with Session() as session:
+        out["added_for"] = repeats.next_days(session, row)
     return out
 
 
@@ -682,8 +779,10 @@ def edit_repeat(repeat_id: int, body: RepeatEdit, user=Depends(allow("dispatcher
     changes = {k: v for k, v in body.model_dump().items() if v is not None}
     if "weekdays" in changes:
         changes["weekdays"] = _weekdays(changes["weekdays"])
-    with Session() as session:
+    with changing(Session) as session:
         row = _own_repeat(session, repeat_id, user)
+        if "weekdays" in changes:
+            _check_days_free(session, row.customer_id, session.get(models.Product, row.sku_id), changes["weekdays"], row.id)
         repeats.change(session, row, changes)
         out = repeats.as_dict(row, lifecycle.place_names(session))
     _repeats_changed()
@@ -692,7 +791,7 @@ def edit_repeat(repeat_id: int, body: RepeatEdit, user=Depends(allow("dispatcher
 
 @app.delete("/api/repeat-orders/{repeat_id}")
 def delete_repeat(repeat_id: int, user=Depends(allow("dispatcher", "buyer"))):
-    with Session() as session:
+    with changing(Session) as session:
         session.delete(_own_repeat(session, repeat_id, user))
         session.commit()
     return {"message": "Repeat order removed. Orders already on the list stay; cancel them there if you don't want them."}
@@ -700,6 +799,7 @@ def delete_repeat(repeat_id: int, user=Depends(allow("dispatcher", "buyer"))):
 
 class StatusChange(BaseModel):
     status: str
+    keys: Optional[list[str]] = Field(default=None, max_length=500)  # the stops the phone shows, to spot a changed run
     at: Optional[datetime] = None  # when it happened, if a phone without signal reports it later
 
 
@@ -717,7 +817,7 @@ def edit_order(order_id: int, body: OrderEdit, user=Depends(allow("dispatcher", 
     changes = {k: v for k, v in changes.items() if v is not None or k == "deliver_on"}
     if "cold" in changes:
         changes["cold_storage_requested"] = changes.pop("cold")
-    with Session() as session:
+    with changing(Session) as session:
         order = session.get(models.Order, order_id)
         if order is None or (user.role == "buyer" and order.customer_id != user.customer_id):
             raise HTTPException(status_code=404, detail="No such order.")
@@ -737,7 +837,7 @@ def edit_order(order_id: int, body: OrderEdit, user=Depends(allow("dispatcher", 
 def change_order(order_id: int, body: StatusChange, user=Depends(allow("dispatcher", "buyer"))):
     """Confirm, cancel or reopen an order. Buyers can only cancel their own pending orders."""
     require_data()
-    with Session() as session:
+    with changing(Session) as session:
         order = session.get(models.Order, order_id)
         if order is None or (user.role == "buyer" and order.customer_id != user.customer_id):
             raise HTTPException(status_code=404, detail="No such order.")
@@ -756,7 +856,7 @@ def change_order(order_id: int, body: StatusChange, user=Depends(allow("dispatch
 def confirm_pending(user=Depends(allow("dispatcher"))):
     add_repeat_orders()
     require_data()
-    with Session() as session:
+    with changing(Session) as session:
         n = lifecycle.confirm_pending(session)
     return {"message": f"Confirmed {n} orders.", "confirmed": n}
 
@@ -764,14 +864,14 @@ def confirm_pending(user=Depends(allow("dispatcher"))):
 class TruckIn(BaseModel):
     truck_id: str = Field(min_length=1, max_length=40)
     vehicle_type_id: str
-    base: Optional[str] = None
+    base: Optional[str] = Field(default=None, max_length=40)
     driver_id: Optional[int] = None
 
 
 class TruckUpdate(BaseModel):
     status: Optional[str] = None
     driver_id: Optional[int] = None
-    base: Optional[str] = None
+    base: Optional[str] = Field(default=None, max_length=40)
 
 
 def truck_dict(t):
@@ -794,7 +894,7 @@ def _check_driver(session, driver_id):
 
 @app.post("/api/trucks")
 def add_truck(body: TruckIn, user=Depends(allow("dispatcher"))):
-    with Session() as session:
+    with changing(Session) as session:
         plate = body.truck_id.strip().upper()
         if session.get(models.Truck, plate):
             raise HTTPException(status_code=422, detail=f"Truck {plate} is already registered.")
@@ -807,9 +907,9 @@ def add_truck(body: TruckIn, user=Depends(allow("dispatcher"))):
         return truck_dict(t)
 
 
-@app.patch("/api/trucks/{truck_id}")
+@app.patch("/api/trucks/{truck_id:path}")
 def update_truck(truck_id: str, body: TruckUpdate, user=Depends(allow("dispatcher"))):
-    with Session() as session:
+    with changing(Session) as session:
         t = session.get(models.Truck, truck_id.upper())
         if t is None:
             raise HTTPException(status_code=404, detail="No such truck.")
@@ -824,6 +924,20 @@ def update_truck(truck_id: str, body: TruckUpdate, user=Depends(allow("dispatche
         return truck_dict(t)
 
 
+@app.delete("/api/trucks/{truck_id:path}")
+def delete_truck(truck_id: str, user=Depends(allow("dispatcher"))):
+    """Take a truck off the list for good. One that has driven stays, because finished runs name it."""
+    with changing(Session) as session:
+        t = session.get(models.Truck, truck_id.upper())
+        if t is None:
+            raise HTTPException(status_code=404, detail="No such truck.")
+        if session.query(models.DispatchRun).filter(models.DispatchRun.truck_id == t.truck_id).first():
+            raise HTTPException(status_code=422, detail=f"Truck {t.truck_id} is on a run or has driven one, so it stays on the list. Set it to Off duty to stop using it.")
+        session.delete(t)
+        session.commit()
+    return {"message": f"Truck {t.truck_id} removed."}
+
+
 class DispatchIn(BaseModel):
     option: str = "B"
     scenario: str = "S0"
@@ -836,8 +950,9 @@ def create_dispatch(body: DispatchIn, user=Depends(allow("dispatcher"))):
     require_data()
     if body.option.upper() not in OPTIONS:
         raise HTTPException(status_code=404, detail=f"Unknown option {body.option}.")
-    get_scenario(body.scenario)
-    with Session() as session:
+    if get_scenario(body.scenario).demand_mult != 1:
+        raise HTTPException(status_code=422, detail="A real plan carries the boxes people ordered, so it can't use a scenario that changes demand.")
+    with changing(Session) as session:
         try:
             dp = lifecycle.create_dispatch(session, body.option.upper(), body.scenario, user.id, body.day)
         except lifecycle.LifecycleError as e:
@@ -866,7 +981,7 @@ def preview_dispatch(scenario: str = "S0", day: Optional[date] = None, user=Depe
 @app.delete("/api/dispatch/{plan_id}")
 def undo_dispatch(plan_id: int, user=Depends(allow("dispatcher"))):
     """Undo a plan before any of its trucks leaves. Its orders go back to confirmed."""
-    with Session() as session:
+    with changing(Session) as session:
         try:
             n = lifecycle.undo_dispatch(session, _plan_or_404(session, plan_id))
         except lifecycle.LifecycleError as e:
@@ -878,7 +993,7 @@ def undo_dispatch(plan_id: int, user=Depends(allow("dispatcher"))):
 @app.post("/api/dispatch/{plan_id}/send")
 def send_dispatch(plan_id: int, user=Depends(allow("dispatcher"))):
     """Send out every run on a plan that can leave now, and say why the others can't."""
-    with Session() as session:
+    with changing(Session) as session:
         sent, held = lifecycle.send_ready(session, _plan_or_404(session, plan_id))
     reload_data()
     return {"sent": sent, "held": held}
@@ -902,6 +1017,20 @@ def open_runs(user=Depends(allow(*PLANNERS))):
         return [lifecycle.run_dict(r, trucks, names) for r in runs]
 
 
+@app.get("/api/dispatch/open")
+def open_dispatches(user=Depends(allow(*PLANNERS))):
+    """Every plan with trucks still to leave or on the road, the earliest day first, then today's finished ones. On a
+    day without plans, the last one."""
+    with Session() as session:
+        plan, run = models.DispatchPlan, models.DispatchRun
+        busy = {i for i, in session.query(run.plan_id).filter(run.status != "COMPLETED")}
+        rows = session.query(plan.id, plan.for_day).filter(plan.id.in_(busy) | (plan.for_day == models.today())).all()
+        ids = [i for i, _ in sorted(rows, key=lambda r: (r.id not in busy, r.for_day or date.min, r.id))]
+        if not ids:
+            ids = [i for i, in session.query(plan.id).order_by(plan.id.desc()).limit(1)]
+    return [get_dispatch(i, user) for i in ids]
+
+
 @app.get("/api/dispatch/latest")
 def latest_dispatch(user=Depends(allow(*PLANNERS))):
     with Session() as session:
@@ -918,20 +1047,25 @@ def get_dispatch(plan_id: int, user=Depends(allow(*PLANNERS))):
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
         runs = session.query(models.DispatchRun).filter(models.DispatchRun.plan_id == plan_id).order_by(models.DispatchRun.id).all()
         names = lifecycle.place_names(session)
-        return {"id": dp.id, "option": dp.option, "summary": dp.summary, "created_at": models.aware(dp.created_at).isoformat(),
+        # Cancelled orders and other trucks change what a plan costs after it was made
+        cost = round(sum(r.cost_rm for r in runs) + dp.summary.get("hub_cost_rm", 0), 2)
+        short = [{**s, "farm_name": names.get(s["farm_id"], s["farm_id"]), "sku_name": names.get(s["sku_id"], s["sku_id"])}
+                 for s in lifecycle.short_supply(session, runs)]
+        return {"id": dp.id, "option": dp.option, "summary": {**dp.summary, "cost_rm": cost}, "short_supply": short, "created_at": models.aware(dp.created_at).isoformat(),
                 "for_day": dp.for_day.isoformat() if dp.for_day else None,
                 "runs": [lifecycle.run_dict(r, trucks, names) for r in runs]}
 
 
 @app.get("/api/runs/mine")
 def my_runs(user=Depends(allow("driver"))):
-    """Open runs on trucks this driver is assigned to."""
+    """Runs on trucks this driver is assigned to, and those they started themselves: the ones on the road first,
+    then in leaving order, then the latest finished ones."""
     with Session() as session:
         mine = {t.truck_id: t for t in session.query(models.Truck).filter(models.Truck.driver_id == user.id)}
-        if not mine:
-            return []
-        runs = (session.query(models.DispatchRun).filter(models.DispatchRun.truck_id.in_(mine))
-                .order_by(models.DispatchRun.id.desc()).limit(50).all())
+        run = models.DispatchRun
+        q = session.query(run).filter(run.truck_id.in_(mine) | (run.driver_id == user.id))
+        runs = (q.filter(run.status != "COMPLETED").order_by(run.status, run.for_day, run.id).all()
+                + q.filter(run.status == "COMPLETED").order_by(run.finished_at.desc(), run.id.desc()).limit(30).all())
         names = lifecycle.place_names(session)
         return [lifecycle.run_dict(r, mine, names, _phones(session, user)) for r in runs]
 
@@ -939,12 +1073,36 @@ def my_runs(user=Depends(allow("driver"))):
 @app.patch("/api/runs/{run_id}")
 def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher", "driver", "hub_operator"))):
     """Send a run out or complete it. Hub operators check in trucks arriving at their hub and send out its deliveries."""
-    with Session() as session:
+    with changing(Session) as session:
         run = _own_run(session, run_id, user)
-        if user.role == "hub_operator" and (run.leg == "linehaul") != (body.status.upper() == "COMPLETED"):
+        new = body.status.upper()
+        if user.role == "hub_operator" and (run.leg == "linehaul") != (new == "COMPLETED"):
             raise HTTPException(status_code=403, detail="A hub checks in arriving trucks and sends out its own deliveries. The driver or dispatcher does the rest.")
         try:
-            lifecycle.change_run_status(session, run, body.status.upper(), body.at)
+            lifecycle.change_run_status(session, run, new, body.at, body.keys, user.id if user.role == "driver" else None)
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        trucks = {t.truck_id: t for t in session.query(models.Truck)}
+        out = lifecycle.run_dict(run, trucks, lifecycle.place_names(session), _phones(session, user))
+    reload_data()
+    return out
+
+
+class ShortArrival(BaseModel):
+    missing: dict[str, int] = Field(min_length=1, max_length=200)  # product -> boxes that weren't on the truck
+    reason: str = Field(min_length=1, max_length=120)
+
+
+@app.post("/api/runs/{run_id}/missing")
+def report_missing(run_id: int, body: ShortArrival, user=Depends(allow("dispatcher", "hub_operator"))):
+    """A hub counted fewer boxes than the truck should have brought."""
+    missing = {k: n for k, n in body.missing.items() if n}
+    if not missing or min(missing.values()) < 0:
+        raise HTTPException(status_code=422, detail="Fill in how many boxes are missing.")
+    with changing(Session) as session:
+        run = _own_run(session, run_id, user)
+        try:
+            lifecycle.short_arrival(session, run, missing, body.reason)
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
@@ -960,7 +1118,7 @@ class TruckChoice(BaseModel):
 @app.put("/api/runs/{run_id}/truck")
 def set_run_truck(run_id: int, body: TruckChoice, user=Depends(allow("dispatcher"))):
     """Put a planned run on another truck, or take it off its truck."""
-    with Session() as session:
+    with changing(Session) as session:
         run = _own_run(session, run_id, user)
         try:
             lifecycle.assign_truck(session, run, body.truck_id)
@@ -983,7 +1141,8 @@ def _own_run(session, run_id: int, user):
         raise HTTPException(status_code=404, detail="No such run.")
     if user.role == "driver":
         truck = session.get(models.Truck, run.truck_id) if run.truck_id else None
-        if truck is None or truck.driver_id != user.id:
+        # Whoever started a run can finish it, even when the truck gets another driver meanwhile
+        if run.driver_id != user.id and (truck is None or truck.driver_id != user.id):
             raise HTTPException(status_code=404, detail="No such run.")
     if user.role == "hub_operator":
         at_hub = run.stops[-1]["customer_id"] if run.leg == "linehaul" else run.origin_id
@@ -997,15 +1156,17 @@ class Handover(BaseModel):
     returned: Optional[dict[str, int]] = Field(default=None, max_length=200)  # product -> boxes the shop sent back
     reason: Optional[str] = Field(default=None, max_length=200)  # why they came back
     at: Optional[datetime] = None  # when it happened, if the phone had no signal
+    key: Optional[str] = Field(default=None, max_length=40)  # the stop the phone showed
 
 
 class FailedStop(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
     at: Optional[datetime] = None
+    key: Optional[str] = Field(default=None, max_length=40)
 
 
 def _finish_stop(run_id: int, index: int, user, **result):
-    with Session() as session:
+    with changing(Session) as session:
         run = _own_run(session, run_id, user)
         try:
             lifecycle.finish_stop(session, run, index, **result)
@@ -1023,7 +1184,8 @@ def deliver_stop(run_id: int, index: int, body: Optional[Handover] = None, user=
     name = (body.received_by or "").strip() if body else ""
     back = {k: n for k, n in ((body.returned if body else None) or {}).items() if n != 0}
     why = (body.reason or "").strip() if body else ""
-    return _finish_stop(run_id, index, user, received_by=name or None, returned=back, why=why or None, at=body.at if body else None)
+    return _finish_stop(run_id, index, user, received_by=name or None, returned=back, why=why or None,
+                        at=body.at if body else None, key=body.key if body else None)
 
 
 @app.post("/api/runs/{run_id}/stops/{index}/failed")
@@ -1032,7 +1194,7 @@ def fail_stop(run_id: int, index: int, body: FailedStop, user=Depends(allow("dis
     reason = body.reason.strip()
     if not reason:
         raise HTTPException(status_code=422, detail="Say why it couldn't be delivered.")
-    return _finish_stop(run_id, index, user, reason=reason, at=body.at)
+    return _finish_stop(run_id, index, user, reason=reason, at=body.at, key=body.key)
 
 
 PHONE = r"^(\+?[0-9][0-9 ()-]{5,18})?$"  # or empty
@@ -1072,7 +1234,7 @@ def list_customers(user=Depends(allow(*PLANNERS))):
 
 @app.post("/api/customers")
 def add_customer(body: CustomerIn, user=Depends(allow("dispatcher"))):
-    with Session() as session:
+    with changing(Session) as session:
         cid = (body.customer_id or "").strip().upper()
         if not cid:
             n = session.query(models.Customer).count() + 1
@@ -1082,7 +1244,7 @@ def add_customer(body: CustomerIn, user=Depends(allow("dispatcher"))):
         elif session.get(models.Customer, cid):
             raise HTTPException(status_code=422, detail=f"There's already a customer {cid}.")
         c = models.Customer(customer_id=cid, customer_name=body.customer_name.strip(), lat=body.lat, lon=body.lon,
-                            state=body.state.strip() or None, phone=body.phone.strip() or None)
+                            state=masterdata.tidy_state(session, body.state), phone=body.phone.strip() or None)
         session.add(c)
         session.commit()
         out = customer_dict(c)
@@ -1092,17 +1254,23 @@ def add_customer(body: CustomerIn, user=Depends(allow("dispatcher"))):
 
 @app.patch("/api/customers/{customer_id}")
 def update_customer(customer_id: str, body: CustomerUpdate, user=Depends(allow("dispatcher"))):
-    with Session() as session:
+    with changing(Session) as session:
         c = session.get(models.Customer, customer_id.upper())
         if c is None:
             raise HTTPException(status_code=404, detail="No such customer.")
         for k, v in body.model_dump(exclude_none=True).items():
             setattr(c, k, v.strip() if isinstance(v, str) else v)
         c.phone = c.phone or None
+        c.state = masterdata.tidy_state(session, c.state)
         session.commit()
         out = customer_dict(c)
     reload_data()
     return out
+
+
+@app.delete("/api/customers/{customer_id}")
+def delete_customer(customer_id: str, user=Depends(allow("dispatcher"))):
+    return _delete_master("customers", customer_id)
 
 
 def _own_site(user, farm_id: Optional[str], hub_id: Optional[str]):
@@ -1121,7 +1289,7 @@ def _own_site(user, farm_id: Optional[str], hub_id: Optional[str]):
 @app.get("/api/site/today")
 def site_today(farm_id: Optional[str] = None, hub_id: Optional[str] = None,
                user=Depends(allow("dispatcher", "farm_manager", "hub_operator"))):
-    """What a farm loads, or what a hub receives and sends out, on the latest plan and any earlier run not finished yet."""
+    """What a farm loads, or what a hub receives and sends out, on the latest plan, plus any other run not finished or finished in the last 12 hours."""
     kind, site = _own_site(user, farm_id, hub_id)
     if not site:
         raise HTTPException(status_code=422, detail="Your account isn't linked to a farm or hub yet. Ask a dispatcher.")
@@ -1133,9 +1301,11 @@ def site_today(farm_id: Optional[str] = None, hub_id: Optional[str] = None,
         if dp is None:
             return out
         out["plan"] = {"id": dp.id, "option": dp.option, "created_at": models.aware(dp.created_at).isoformat()}
-        # A second plan today must not hide trucks from the first that still have to be loaded or received
+        # A newer plan must not hide trucks still to be loaded or received, nor one just checked in: a hub
+        # counts the boxes after that, and may have to report some missing
+        run, just_now = models.DispatchRun, models.utcnow() - timedelta(hours=12)
         runs = (session.query(models.DispatchRun)
-                .filter((models.DispatchRun.plan_id == dp.id) | (models.DispatchRun.status != "COMPLETED"))
+                .filter((run.plan_id == dp.id) | (run.status != "COMPLETED") | (run.finished_at >= just_now))
                 .order_by(models.DispatchRun.id).all())
         for r in runs:
             d = lifecycle.run_dict(r, trucks, names)
@@ -1164,7 +1334,7 @@ def farm_supply(farm_id: Optional[str] = None, user=Depends(allow("dispatcher", 
 
 class SupplyChange(BaseModel):
     sku_id: str = Field(min_length=1, max_length=40)
-    daily_capacity_boxes: float = Field(ge=0, le=1_000_000)
+    daily_capacity_boxes: int = Field(ge=0, le=1_000_000)
     farm_id: Optional[str] = None
 
 
@@ -1172,7 +1342,7 @@ class SupplyChange(BaseModel):
 def change_supply(body: SupplyChange, user=Depends(allow("dispatcher", "farm_manager"))):
     """A farm says how many boxes of a product it can send a day. 0 means none."""
     kind, site = _own_site(user, body.farm_id, None)
-    with Session() as session:
+    with changing(Session) as session:
         if session.get(models.Farm, site) is None:
             raise HTTPException(status_code=404, detail="No such farm.")
         if session.get(models.Product, body.sku_id.upper()) is None:
@@ -1184,8 +1354,10 @@ def change_supply(body: SupplyChange, user=Depends(allow("dispatcher", "farm_man
         else:
             row.daily_capacity_boxes = body.daily_capacity_boxes
         session.commit()
+        # Trucks are already coming for more than that: the farm and the dispatcher have to talk
+        over = {d.isoformat(): n for d, n in lifecycle.promised(session, site, row.sku_id).items() if n > body.daily_capacity_boxes}
     reload_data()
-    return farm_supply(site if user.role == "dispatcher" else None, user)
+    return {**farm_supply(site if user.role == "dispatcher" else None, user), "already_promised": over}
 
 
 def _replace_data(session, data, name: str) -> dict:
@@ -1205,7 +1377,7 @@ def import_blank(body: ClearAll, user=Depends(allow("dispatcher"))):
     types stay. This can't be undone, so the word CLEAR has to be sent along."""
     if body.confirm.strip().upper() != "CLEAR":
         raise HTTPException(status_code=422, detail="Nothing was removed. Type CLEAR to confirm.")
-    with Session() as session:
+    with changing(Session) as session:
         try:
             store.clear_all(session)
         except DataError as e:
@@ -1255,7 +1427,7 @@ async def restore_backup(file: UploadFile = File(...), confirm: str = Form(max_l
     def work():
         demo = os.getenv("GREENLOGISTICS_DEMO_USERS", "1") != "0"
         data = backup.read(content)
-        with Session() as session:
+        with changing(Session) as session:
             backup.restore(session, data, demo_allowed=demo)
             if not demo:
                 auth.turn_off_demo_users(session)
@@ -1288,13 +1460,11 @@ def put_settings(body: Settings, user=Depends(allow("dispatcher"))):
 def _save_master(kind: str, body: dict, row_id: Optional[str]):
     if kind not in masterdata.KINDS:
         raise HTTPException(status_code=404, detail="No such list.")
-    with Session() as session:
+    with changing(Session) as session:
         try:
             row = masterdata.save_row(session, kind, body, row_id)
         except ValidationError as e:
-            first = e.errors()[0]
-            field = str(first["loc"][-1]).replace("_", " ") if first["loc"] else "value"
-            raise HTTPException(status_code=422, detail=f"Check the {field}: {first['msg']}.") from None
+            raise HTTPException(status_code=422, detail=_what_is_wrong(e.errors()[0])) from None
     if row is None:
         raise HTTPException(status_code=404, detail="No such entry.")
     reload_data()
@@ -1318,6 +1488,24 @@ def add_master(kind: str, body: dict, user=Depends(allow("dispatcher"))):
 @app.put("/api/setup/{kind}/{row_id}")
 def edit_master(kind: str, row_id: str, body: dict, user=Depends(allow("dispatcher"))):
     return _save_master(kind, body, row_id)
+
+
+@app.delete("/api/setup/{kind}/{row_id}")
+def delete_master(kind: str, row_id: str, user=Depends(allow("dispatcher"))):
+    """Remove a farm, product or hub added by mistake. One with orders, runs or accounts stays."""
+    return _delete_master(kind, row_id)
+
+
+def _delete_master(kind: str, row_id: str):
+    with changing(Session) as session:
+        try:
+            name = masterdata.delete_row(session, kind, row_id)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+    if name is None:
+        raise HTTPException(status_code=404, detail="No such entry.")
+    reload_data()
+    return {"message": f"{name} removed."}
 
 
 @app.get("/api/reports/results")
@@ -1380,7 +1568,7 @@ class PriceChange(BaseModel):
 @app.put("/api/orders/{order_id}/price")
 def set_order_price(order_id: int, body: PriceChange, user=Depends(allow("dispatcher"))):
     """Agree another price for one order, or correct it on a statement."""
-    with Session() as session:
+    with changing(Session) as session:
         o = session.get(models.Order, order_id)
         if o is None:
             raise HTTPException(status_code=404, detail="No such order.")
@@ -1401,6 +1589,26 @@ def get_forecast(extra_pct: float = Query(0, ge=0, le=300), user=Depends(allow("
         return reports.forecast(session, extra_pct=extra_pct, farm_id=farm)
 
 
+def _skipped(counts: dict) -> str:
+    n = counts.get("orders_skipped", 0)
+    return f" {n} {'line' if n == 1 else 'lines'} in the Demand sheet named a customer or product the workbook doesn't have, so {'it was' if n == 1 else 'they were'} left out." if n else ""
+
+
+def _import(name: str, content: bytes) -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "upload.xlsx")
+        with open(path, "wb") as f:
+            f.write(content)
+        try:
+            data = load_dataset(path, SAMPLE_DIR)
+        except DataError as e:
+            raise HTTPException(status_code=422, detail=f"This workbook can't be used: {e}") from None
+        except Exception as e:  # not a readable workbook at all
+            raise HTTPException(status_code=422, detail=f"This file couldn't be read as a workbook ({type(e).__name__}).") from None
+    with changing(Session) as session:
+        return _replace_data(session, data, name)
+
+
 @app.post("/api/import")
 async def import_workbook(file: UploadFile = File(...), user=Depends(allow("dispatcher"))):
     """Replace the planning data with an uploaded competition workbook (.xlsx). Orders typed into the app are kept."""
@@ -1412,20 +1620,9 @@ async def import_workbook(file: UploadFile = File(...), user=Depends(allow("disp
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="The workbook is over 20 MB.")
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "upload.xlsx")
-        with open(path, "wb") as f:
-            f.write(content)
-        try:
-            data = load_dataset(path, SAMPLE_DIR)
-        except DataError as e:
-            raise HTTPException(status_code=422, detail=f"This workbook can't be used: {e}") from None
-        except Exception as e:  # not a readable workbook at all
-            raise HTTPException(status_code=422, detail=f"This file couldn't be read as a workbook ({type(e).__name__}).") from None
-    with Session() as session:
-        counts = _replace_data(session, data, name)
+    counts = await run_in_threadpool(_import, name, content)
     reload_data()
-    return {"message": f"Imported {name}.", "counts": counts}
+    return {"message": f"Imported {name}.{_skipped(counts)}", "counts": counts}
 
 
 @app.post("/api/import/sample")
@@ -1433,7 +1630,7 @@ def import_sample(user=Depends(allow("dispatcher"))):
     """Go back to the made-up sample data."""
     if Session is None:
         raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
-    with Session() as session:
+    with changing(Session) as session:
         counts = _replace_data(session, load_dataset(None, SAMPLE_DIR), "sample data")
     reload_data()
     return {"message": "Sample data loaded.", "counts": counts}

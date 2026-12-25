@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Truck, Plus } from 'lucide-react'
+import { Truck, Plus, Trash2 } from 'lucide-react'
 import { apiFetch, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { can, useAuth } from './auth'
@@ -39,6 +39,11 @@ function TrucksCard({ vehicles }) {
     if (ok) { setStatus({ ok: true, text: `Truck ${form.truck_id.toUpperCase()} added.` }); setForm({ truck_id: '', vehicle_type_id: '', driver_id: '' }) }
   }
 
+  const remove = async (t) => {
+    if (!window.confirm(`Remove truck ${t.truck_id} from the list?`)) return
+    if (await send(`/api/trucks/${encodeURIComponent(t.truck_id)}`, 'DELETE', undefined, t.truck_id)) setStatus({ ok: true, text: `Truck ${t.truck_id} removed.` })
+  }
+
   return (
     <Card flush title="Trucks" aside={trucks.data ? `${trucks.data.filter(t => t.status === 'AVAILABLE').length} of ${trucks.data.length} available` : null}>
       {manager && (
@@ -66,9 +71,9 @@ function TrucksCard({ vehicles }) {
       )}
       <div className="table-wrap">
         <table className="table table-cards">
-          <thead><tr><th>Plate</th><th>Type</th><th>Driver</th><th>Status</th></tr></thead>
+          <thead><tr><th>Plate</th><th>Type</th><th>Driver</th><th>Status</th>{manager && <th><span className="sr-only">Actions</span></th>}</tr></thead>
           <tbody>
-            {trucks.data?.length === 0 && <tr><td colSpan={4} className="muted">No trucks yet. Add your first one above.</td></tr>}
+            {trucks.data?.length === 0 && <tr><td colSpan={5} className="muted">No trucks yet. Add your first one above.</td></tr>}
             {trucks.data?.map(t => (
               <tr key={t.truck_id}>
                 <td><strong>{t.truck_id}</strong></td>
@@ -86,6 +91,7 @@ function TrucksCard({ vehicles }) {
                     {Object.entries(truckStatus).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}
                   </select>
                 ) : <span className={`pill ${truckStatus[t.status][1]}`}>{truckStatus[t.status][0]}</span>}</td>
+                {manager && <td className="row-actions"><button type="button" className="btn btn-quiet btn-sm" disabled={busy === t.truck_id} onClick={() => remove(t)}><Trash2 size={14} aria-hidden="true" /> Remove<span className="sr-only"> {t.truck_id}</span></button></td>}
               </tr>
             ))}
           </tbody>

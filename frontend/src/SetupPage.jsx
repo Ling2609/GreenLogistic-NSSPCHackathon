@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Wrench, Plus, Pencil, Save } from 'lucide-react'
+import { Wrench, Plus, Pencil, Save, Trash2 } from 'lucide-react'
 import { apiFetch, jsonBody, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { mapColors, money, num } from './theme'
@@ -9,7 +9,7 @@ import ImportCard from './ImportCard'
 import BackupCard from './BackupCard'
 
 const place = [
-  { key: 'state', label: 'State', max: 60, optional: true, placeholder: 'Pahang' },
+  { key: 'state', label: 'State', max: 60, optional: true, placeholder: 'Pahang', suggest: true },
   { key: 'lat', label: 'Latitude', type: 'number', min: -90, max: 90 },
   { key: 'lon', label: 'Longitude', type: 'number', min: -180, max: 180 },
 ]
@@ -63,7 +63,7 @@ const lists = {
 const defaults = { cold: true, kind: 'collection', dwell_h: '3' }
 const blank = (list) => Object.fromEntries(list.fields.map(f => [f.key, defaults[f.key] ?? (f.type === 'check' ? false : '')]))
 
-function Field({ f, value, onChange }) {
+function Field({ f, value, onChange, states }) {
   const id = `s-${f.key}`
   if (f.type === 'check') {
     return (
@@ -78,8 +78,9 @@ function Field({ f, value, onChange }) {
       <label htmlFor={id}>{f.label}</label>
       {f.options
         ? <select id={id} className="input" value={value} onChange={e => onChange(e.target.value)}>{f.options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-        : <input id={id} className="input" required={!f.optional} value={value} placeholder={f.placeholder} onChange={e => onChange(e.target.value)}
+        : <input id={id} className="input" required={!f.optional} value={value} placeholder={f.placeholder} list={f.suggest ? 'known-states' : undefined} onChange={e => onChange(e.target.value)}
             {...(f.type === 'number' ? { type: 'number', step: 'any', min: f.min, max: f.max, inputMode: 'decimal' } : { maxLength: f.max })} />}
+      {f.suggest && <datalist id="known-states">{states.map(s => <option key={s} value={s} />)}</datalist>}
     </div>
   )
 }
@@ -101,8 +102,9 @@ function SupplyCard({ farms }) {
     setBusy(sku)
     setStatus(null)
     try {
-      await apiFetch('/api/farm/supply', jsonBody('PATCH', { farm_id: farm.farm_id, sku_id: sku, daily_capacity_boxes: Number(edits[sku]) }))
-      setStatus({ ok: true, text: `Saved. ${farm.farm_name} can send ${num(edits[sku])} boxes of ${name} a day.` })
+      const r = await apiFetch('/api/farm/supply', jsonBody('PATCH', { farm_id: farm.farm_id, sku_id: sku, daily_capacity_boxes: Number(edits[sku]) }))
+      const short = Object.values(r.already_promised).length > 0
+      setStatus({ ok: !short, text: `Saved. ${farm.farm_name} can send ${num(edits[sku])} boxes of ${name} a day.${short ? ' Trucks are already planned to collect more than that: see the warning on Today\'s dispatch.' : ''}` })
       setEdits(x => { const y = { ...x }; delete y[sku]; return y })
       supply.refresh()
     } catch (err) {
@@ -128,7 +130,7 @@ function SupplyCard({ farms }) {
             <form key={p.sku_id} className="field" onSubmit={e => save(e, p.sku_id, p.sku_name || p.sku_id)}>
               <label htmlFor={`sup-${p.sku_id}`}>{p.sku_name || p.sku_id}</label>
               <div className="supply-row">
-                <input id={`sup-${p.sku_id}`} className="input" type="number" min="0" max="1000000" step="any" required inputMode="numeric"
+                <input id={`sup-${p.sku_id}`} className="input" type="number" min="0" max="1000000" step="1" required inputMode="numeric"
                   value={edits[p.sku_id] ?? have[p.sku_id] ?? 0} onChange={e => setEdits({ ...edits, [p.sku_id]: e.target.value })} />
                 <button type="submit" className="btn btn-quiet btn-sm" disabled={!(p.sku_id in edits) || edits[p.sku_id] === '' || busy === p.sku_id}>
                   {busy === p.sku_id ? <Spinner /> : <Save size={14} aria-hidden="true" />} Save<span className="sr-only"> {p.sku_name}</span>
@@ -151,6 +153,21 @@ function ListEditor({ kind }) {
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState(null)
   const all = rows.data || rows.previous || []
+  const catalog = useApi('/api/catalog')
+  const states = [...new Set([...(catalog.data?.regions || []), ...all.map(r => r.state).filter(Boolean)])].sort()
+  const remove = async (r) => {
+    if (!window.confirm(`Remove ${r[list.name] || r[list.id]}? This can't be undone.`)) return
+    setBusy(true)
+    try {
+      setStatus({ ok: true, text: (await apiFetch(`/api/setup/${kind}/${encodeURIComponent(r[list.id])}`, { method: 'DELETE' })).message })
+      if (editing === r[list.id]) stop()
+      rows.refresh()
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const edit = (r) => {
     setEditing(r[list.id])
@@ -186,7 +203,7 @@ function ListEditor({ kind }) {
         <Card title={editing ? `Edit ${form[list.name] || editing}` : `Add a ${list.one}`}>
           <form onSubmit={save}>
             <div className="form-grid">
-              {list.fields.map(f => <Field key={f.key} f={f} value={form[f.key]} onChange={v => setForm(x => ({ ...x, [f.key]: v }))} />)}
+              {list.fields.map(f => <Field key={f.key} f={f} states={states} value={form[f.key]} onChange={v => setForm(x => ({ ...x, [f.key]: v }))} />)}
             </div>
             {list.map && (
               <PlacePicker key={editing || 'new'} lat={form.lat} lon={form.lon} name={form[list.name] || `New ${list.one}`} color={mapColors[list.map]} what={list.one}
@@ -216,7 +233,8 @@ function ListEditor({ kind }) {
                     <td><strong>{r[list.name]}</strong></td>
                     <td className="muted" data-label="ID">{r[list.id]}</td>
                     {list.columns.map(([h, show, n]) => <td key={h} data-label={h} className={n ? 'num' : ''}>{show(r)}</td>)}
-                    <td className="row-actions"><button type="button" className="btn btn-quiet btn-sm" onClick={() => edit(r)}><Pencil size={14} aria-hidden="true" /> Edit<span className="sr-only"> {r[list.name]}</span></button></td>
+                    <td className="row-actions"><button type="button" className="btn btn-quiet btn-sm" onClick={() => edit(r)}><Pencil size={14} aria-hidden="true" /> Edit<span className="sr-only"> {r[list.name]}</span></button>
+                      {list.add && <button type="button" className="btn btn-quiet btn-sm" disabled={busy} onClick={() => remove(r)}><Trash2 size={14} aria-hidden="true" /> Remove<span className="sr-only"> {r[list.name]}</span></button>}</td>
                   </tr>
                 ))}
               </tbody>

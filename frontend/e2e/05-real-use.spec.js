@@ -74,6 +74,7 @@ test('an order for tomorrow is changed, waits for its day, and is planned ahead'
 })
 
 test('driver finishes a run without signal, and it is sent later', async ({ page, context }) => {
+  page.on('dialog', d => d.accept()) // the run is for tomorrow, so the app asks before it starts
   await signIn(page, 'driver@demo.local')
   await expect(page.locator('.driver-run').first()).toBeVisible()
   await page.evaluate(() => navigator.serviceWorker.ready)

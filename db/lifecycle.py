@@ -4,13 +4,15 @@
                        \\-> UNSERVED (no farm could supply it)
                                              \\-> FAILED (the driver couldn't hand it over)
     UNSERVED and FAILED orders can be confirmed again. An order that is only partly supplied or
-    delivered is split in two, so no box is ever counted as delivered when it wasn't.
+    delivered is split in two, so no box is ever counted as delivered when it wasn't. Boxes handed over at one
+    stop are delivered at that moment, even when the rest of the order is still on another truck.
     Orders that haven't left yet can be CANCELLED, which also takes their boxes off the truck.
 """
 
 from __future__ import annotations
 
 import math
+import secrets
 from collections import defaultdict
 from datetime import date, datetime
 
@@ -72,13 +74,18 @@ def confirm_pending(session: Session) -> int:
     return len(orders)
 
 
-def _split(session: Session, order: m.Order, keep: float, status: str, note: str | None) -> None:
+def _split(session: Session, order: m.Order, keep: float, status: str, note: str | None,
+           delivered_at: datetime | None = None) -> m.Order:
     """Leave `keep` boxes on the order and put the rest on a new order with its own status."""
-    session.add(m.Order(
+    part = m.Order(
         customer_id=order.customer_id, sku_id=order.sku_id, boxes=order.boxes - keep, status=status, note=note,
         cold_storage_requested=order.cold_storage_requested, max_lead_time_h=order.max_lead_time_h,
-        source=order.source, price_rm=order.price_rm, deliver_on=order.deliver_on, created_at=order.created_at))
+        source=order.source, price_rm=order.price_rm, deliver_on=order.deliver_on, created_at=order.created_at,
+        split_from=order.split_from or order.id, delivered_at=delivered_at)
+    session.add(part)
     order.boxes = keep
+    session.flush()
+    return part
 
 
 # ---------- Planning ----------
@@ -95,6 +102,29 @@ def committed(session: Session, day: date) -> dict:
             for ln in p["lines"]:
                 used[(p["farm_id"], ln["sku_id"])] += ln["boxes"]
     return used
+
+
+def promised(session: Session, farm_id: str, sku_id: str) -> dict:
+    """Boxes of one product a farm still has to load, per day, from today on."""
+    out: dict = defaultdict(float)
+    for r in session.scalars(select(m.DispatchRun).where(m.DispatchRun.status == "PLANNED", m.DispatchRun.for_day >= m.today())):
+        for p in r.pickups or []:
+            if p["farm_id"] == farm_id:
+                out[r.for_day] += sum(ln["boxes"] for ln in p["lines"] if ln["sku_id"] == sku_id)
+    return {day: boxes for day, boxes in out.items() if boxes}
+
+
+def short_supply(session: Session, runs: list) -> list[dict]:
+    """Farms that lowered their supply after planning, below what trucks still have to load there."""
+    have = {(p.farm_id, p.sku_id): p.daily_capacity_boxes for p in session.scalars(select(m.FarmProduct))}
+    out = []
+    for day in sorted({r.for_day for r in runs if r.status == "PLANNED" and r.for_day}):
+        waiting = {(p["farm_id"], ln["sku_id"]) for r in runs if r.status == "PLANNED" and r.for_day == day
+                   for p in r.pickups or [] for ln in p["lines"]}
+        for key, boxes in committed(session, day).items():
+            if key in waiting and boxes > have.get(key, 0):
+                out.append({"farm_id": key[0], "sku_id": key[1], "day": day.isoformat(), "planned": boxes, "has": have.get(key, 0)})
+    return out
 
 
 def due(session: Session, day: date) -> list[m.Order]:
@@ -199,7 +229,8 @@ def create_dispatch(session: Session, option: str, scenario_id: str, user_id: in
     session.add(dp)
     session.flush()
     for r in sorted(result["runs"], key=lambda r: (r["leg"] == "lastmile", r["leave_within_h"])):
-        stops = [{**st, "delivered": False, "order_ids": [] if r["leg"] == "linehaul" else sorted(
+        # The key names a stop for good: a phone without signal reports it later, when the run may have changed
+        stops = [{**st, "key": secrets.token_hex(6), "delivered": False, "order_ids": [] if r["leg"] == "linehaul" else sorted(
             {i for ln in st["lines"] for i in ids.get((st["customer_id"], ln["sku_id"]), [])})} for st in r["stops"]]
         fits = [t for t in trucks if t.vehicle_type_id == r["vehicle_type"]]
         truck = min(fits, key=lambda t: hours[t.truck_id]).truck_id if fits else None
@@ -272,6 +303,31 @@ def _reroute(session: Session, run: m.DispatchRun) -> None:
         run.leave_within_h = round(min(slack), 1)
 
 
+def _set_load(session: Session, run: m.DispatchRun, stops: list, sku: str, off: float) -> None:
+    """Give a run what is left of its stops after `off` boxes of a product came off."""
+    if not stops:
+        session.delete(run)
+        return
+    dropped = len(stops) < len(run.stops)
+    run.stops = stops
+    run.boxes -= off
+    before = {p["farm_id"] for p in run.pickups or []}
+    run.pickups = _less_pickups(run.pickups, sku, off)
+    gone = before - {p["farm_id"] for p in run.pickups}
+    if gone and run.leg == "linehaul":  # a farm with nothing left to load isn't visited
+        stops = [st for st in stops if st["customer_id"] not in gone]
+        path = list(run.path)
+        if run.origin_id in gone:
+            home, first = path[0] == path[-1], stops[0]
+            stops, run.origin_id = stops[1:], first["customer_id"]
+            path[0] = [first["lat"], first["lon"]]
+            if home:
+                path[-1] = path[0]
+        run.stops, run.path, dropped = stops, path, True
+    if dropped:
+        _reroute(session, run)
+
+
 def _take_off_truck(session: Session, order: m.Order) -> None:
     """A planned order was cancelled: its boxes come off the truck, and off the farm's packing list."""
     run = next((r for r in session.scalars(select(m.DispatchRun).where(m.DispatchRun.status == "PLANNED"))
@@ -297,15 +353,7 @@ def _take_off_truck(session: Session, order: m.Order) -> None:
             stops.append(st)
         if r.leg == "lastmile":
             via[(r.origin_id, r.cold)] += off
-        if not stops:
-            session.delete(r)
-            continue
-        dropped = len(stops) < len(r.stops)
-        r.stops = stops
-        r.boxes -= off
-        r.pickups = _less_pickups(r.pickups, order.sku_id, off)
-        if dropped:
-            _reroute(session, r)
+        _set_load(session, r, stops, order.sku_id, off)
     for (hub, cold), boxes in via.items():
         for r in runs:
             if boxes <= 0 or r.leg != "linehaul" or r.cold != cold or r.stops[-1]["customer_id"] != hub:
@@ -315,9 +363,7 @@ def _take_off_truck(session: Session, order: m.Order) -> None:
             if not lines:
                 session.delete(r)
             elif cut:
-                r.stops = [*r.stops[:-1], {**r.stops[-1], "lines": lines, "boxes": r.stops[-1]["boxes"] - cut}]
-                r.boxes -= cut
-                r.pickups = _less_pickups(r.pickups, order.sku_id, cut)
+                _set_load(session, r, [*r.stops[:-1], {**r.stops[-1], "lines": lines, "boxes": r.stops[-1]["boxes"] - cut}], order.sku_id, cut)
     # Direct shipping wouldn't have driven to a customer with nothing left on the plan either
     session.flush()
     dp = session.get(m.DispatchPlan, run.plan_id)
@@ -334,7 +380,8 @@ def _less_pickups(pickups: list | None, sku: str, boxes: float) -> list:
     for p in pickups or []:
         lines, cut = _less(p["lines"], sku, boxes)
         boxes -= cut
-        out.append({**p, "lines": lines})
+        if lines:
+            out.append({**p, "lines": lines})
     return out
 
 
@@ -380,34 +427,63 @@ def _done(stop: dict) -> bool:
     return bool(stop.get("delivered") or stop.get("failed"))
 
 
-def _open_orders(session: Session, ids: list) -> list[m.Order]:
-    return list(session.scalars(select(m.Order).where(m.Order.id.in_(ids), m.Order.status.in_(("PLANNED", "DISPATCHED")))
-                                .order_by(m.Order.id)))
+OPEN = ("PLANNED", "DISPATCHED")
 
 
-def _turn_away(session: Session, stop: dict) -> None:
-    """A stop failed: its boxes become FAILED orders straight away, so the dispatcher can act while the rest of a
-    split order is still on another truck. The newest order gives up its boxes first."""
-    orders = _open_orders(session, stop.get("order_ids", []))
+def _orders(session: Session, ids: list, statuses: tuple = OPEN) -> list[m.Order]:
+    return list(session.scalars(select(m.Order).where(m.Order.id.in_(ids), m.Order.status.in_(statuses)).order_by(m.Order.id)))
+
+
+def _turn_away(session: Session, run: m.DispatchRun, stop: dict, statuses: tuple = OPEN) -> set:
+    """A stop failed, or part of it: its boxes become FAILED orders straight away, so the dispatcher can act while the
+    rest of a split order is still on another truck. The newest order gives up its boxes first. Returns the ids of orders that failed whole."""
+    failed = set()
+    orders = _orders(session, stop.get("order_ids", []), statuses)
     for ln in stop["lines"]:
         left = ln["boxes"]
-        for o in reversed([o for o in orders if o.sku_id == ln["sku_id"]]):
+        for o in reversed([o for o in orders if o.sku_id == ln["sku_id"] and o.status in statuses]):
             if left <= 0:
                 break
             if o.boxes > left:
                 _split(session, o, o.boxes - left, "FAILED", stop["reason"])
                 break
             left -= o.boxes
-            o.status, o.note = "FAILED", stop["reason"]
+            o.status, o.note, o.delivered_at = "FAILED", stop["reason"], None
+            failed.add(o.id)
+    # These orders may go on another plan next. This plan's trucks must not deliver them there.
+    for r in _plan_runs(session, run.plan_id):
+        if any(failed & set(st.get("order_ids", [])) for st in r.stops):
+            r.stops = [{**st, "order_ids": [i for i in st.get("order_ids", []) if i not in failed]} for st in r.stops]
+    session.flush()
+    return failed
+
+
+def _hand_over(session: Session, stop: dict, at: datetime) -> list[int]:
+    """A stop's boxes were handed over. Returns the orders that are delivered with it, oldest first."""
+    ids = []
+    orders = _orders(session, stop.get("order_ids", []))
+    for ln in stop["lines"]:
+        left = ln["boxes"]
+        for o in [o for o in orders if o.sku_id == ln["sku_id"] and o.status in OPEN]:
+            if left <= 0:
+                break
+            if o.boxes > left:
+                ids.append(_split(session, o, o.boxes - left, "DELIVERED", None, at).id)
+                break
+            left -= o.boxes
+            o.status, o.note, o.delivered_at = "DELIVERED", None, at
+            ids.append(o.id)
+    return ids
 
 
 def _settle_orders(session: Session, run: m.DispatchRun, order_ids: list, at: datetime) -> None:
-    """An order is delivered once every stop on this plan that carries its product to that customer is done."""
+    """Close orders with no boxes left on any truck of this plan. Plans from before deliveries were counted stop by
+    stop can still have some."""
     if not order_ids:
         return
     waiting = {(st["customer_id"], ln["sku_id"]) for r in _plan_runs(session, run.plan_id) if r.leg != "linehaul"
                for st in r.stops if not _done(st) for ln in st["lines"]}
-    for o in _open_orders(session, order_ids):
+    for o in _orders(session, order_ids):
         if (o.customer_id, o.sku_id) not in waiting:
             o.status, o.note, o.delivered_at = "DELIVERED", None, at
 
@@ -432,7 +508,8 @@ def _check_can_leave(session: Session, run: m.DispatchRun) -> None:
     truck = session.get(m.Truck, run.truck_id)
     if truck.status != "AVAILABLE":
         raise LifecycleError(f"Truck {truck.truck_id} isn't available. Pick another truck for run {run.run_code}.")
-    out = session.scalar(select(m.DispatchRun).where(m.DispatchRun.truck_id == run.truck_id, m.DispatchRun.status == "DISPATCHED").limit(1))
+    out = session.scalar(select(m.DispatchRun).where(
+        m.DispatchRun.truck_id == run.truck_id, m.DispatchRun.status == "DISPATCHED", m.DispatchRun.id != run.id).limit(1))
     if out:
         raise LifecycleError(f"Truck {run.truck_id} is still out on run {out.run_code}. Wait until it's done, or pick another truck.")
     if run.leg == "lastmile" and not _hub_has(session, run):
@@ -450,25 +527,79 @@ def _when(run: m.DispatchRun, at: datetime | None) -> datetime:
     return min(now, max(at, m.aware(run.departed_at or run.updated_at)))
 
 
-def change_run_status(session: Session, run: m.DispatchRun, new: str, at: datetime | None = None) -> m.DispatchRun:
-    if new == run.status == "DISPATCHED":
-        return run  # the driver's phone sent it twice because the first answer got lost
-    order = {"PLANNED": 0, "DISPATCHED": 1, "COMPLETED": 2}
-    if new not in order or order[new] != order[run.status] + 1:
+CHANGED = "The dispatcher changed this run after your phone last saw it, so this update wasn't saved. Tell the dispatcher what you delivered."
+
+
+def change_run_status(session: Session, run: m.DispatchRun, new: str, at: datetime | None = None,
+                      keys: list[str] | None = None, driver_id: int | None = None) -> m.DispatchRun:
+    """Send a run out, or close it with every open stop delivered. `keys` are the stops the sender saw."""
+    if keys and not set(keys) & {st.get("key") for st in run.stops}:
+        raise LifecycleError(CHANGED)
+    if new == run.status and new != "PLANNED":
+        return run  # sent twice because the first answer got lost, or two people pressed the button
+    arrived = new == "COMPLETED" and run.status == "PLANNED" and run.leg == "linehaul"  # nobody pressed Start
+    if arrived:
+        run.departed_at = m.utcnow()
+    elif (run.status, new) not in (("PLANNED", "DISPATCHED"), ("DISPATCHED", "COMPLETED")):
         raise LifecycleError(f"A {run.status.lower()} run can't be marked {new.lower()}.")
-    order_ids = [i for st in run.stops for i in st.get("order_ids", [])]
     if new == "DISPATCHED":
         _check_can_leave(session, run)
         run.departed_at = _when(run, at)
-        for o in session.scalars(select(m.Order).where(m.Order.id.in_(order_ids), m.Order.status == "PLANNED")):
+        run.driver_id = driver_id or session.get(m.Truck, run.truck_id).driver_id
+        ids = [i for st in run.stops for i in st.get("order_ids", [])]
+        for o in _orders(session, ids, ("PLANNED",)):
             o.status = "DISPATCHED"
     run.status = new
     if new == "COMPLETED":
         run.finished_at = m.utcnow()
-        now = run.finished_at.isoformat()
-        run.stops = [st if _done(st) else {**st, "delivered": True, "delivered_at": now} for st in run.stops]
+        now, ids, stops = run.finished_at.isoformat(), [], []
+        for st in run.stops:
+            if not _done(st):
+                ids += st.get("order_ids", [])
+                st = {**st, "delivered": True, "delivered_at": now, "order_ids": _hand_over(session, st, run.finished_at)}
+            stops.append(st)
+        run.stops = stops
         session.flush()
-        _settle_orders(session, run, order_ids, run.finished_at)
+        _settle_orders(session, run, ids, run.finished_at)
+    session.commit()
+    return run
+
+
+def short_arrival(session: Session, run: m.DispatchRun, missing: dict, why: str) -> m.DispatchRun:
+    """A hub counted fewer boxes than a truck should have brought. The boxes come off the hub's last deliveries, and
+    their orders show as not delivered, so the rest can go out."""
+    if run.leg != "linehaul" or run.status != "COMPLETED":
+        raise LifecycleError("Check the truck in first.")
+    stop = run.stops[-1]
+    if stop.get("missing"):
+        raise LifecycleError("Missing boxes were already reported for this truck. Call the dispatcher to change that.")
+    lines, reason = stop["lines"], f"Missing at the hub: {why}"
+    out = [r for r in _plan_runs(session, run.plan_id) if r.leg == "lastmile" and r.origin_id == stop["customer_id"]
+           and r.cold == run.cold and r.status == "PLANNED"]
+    for sku, boxes in missing.items():
+        lines, cut = _less(lines, sku, boxes)
+        if cut < boxes:
+            raise LifecycleError("More boxes are missing than this truck had. Check the numbers.")
+        for r in reversed(out):
+            taken, stops, failed = 0.0, [], set()
+            for st in reversed(r.stops):
+                rest, n = _less(st["lines"], sku, boxes)
+                if n:
+                    boxes -= n
+                    taken += n
+                    failed |= _turn_away(session, r, {**st, "lines": [{"sku_id": sku, "boxes": n}], "reason": reason})
+                    st = {**st, "lines": rest, "boxes": st["boxes"] - n}
+                if st["lines"]:
+                    stops.insert(0, st)
+            if taken:
+                stops = [{**st, "order_ids": [i for i in st["order_ids"] if i not in failed]} for st in stops]
+                _set_load(session, r, stops, sku, taken)
+                if not stops:
+                    out = [x for x in out if x is not r]
+        if boxes > 0:
+            raise LifecycleError("Some of these boxes already left the hub. Call the dispatcher.")
+    run.stops = [*run.stops[:-1], {**stop, "lines": lines, "boxes": sum(ln["boxes"] for ln in lines), "missing_reason": why,
+                                   "missing": [{"sku_id": k, "boxes": n} for k, n in missing.items()]}]
     session.commit()
     return run
 
@@ -506,40 +637,65 @@ def _returned_lines(run: m.DispatchRun, stop: dict, returned: dict | None, why: 
     return [{"sku_id": sku, "boxes": boxes} for sku, boxes in returned.items()]
 
 
+def _late_return(session: Session, run: m.DispatchRun, index: int, returned: dict, why: str | None) -> m.DispatchRun:
+    """Boxes came back from a stop that was already marked delivered."""
+    st = run.stops[index]
+    if saved := st.get("returned"):
+        if {x["sku_id"]: x["boxes"] for x in saved} == returned:
+            return run
+        raise LifecycleError("Returned boxes are already saved for this stop. Call the dispatcher if they're wrong.")
+    back = _returned_lines(run, st, returned, why)
+    _turn_away(session, run, {**st, "lines": back, "reason": why}, ("DELIVERED",))
+    stops = list(run.stops)
+    stops[index] = {**stops[index], "returned": back, "returned_reason": why}
+    run.stops = stops
+    session.commit()
+    return run
+
+
 def finish_stop(session: Session, run: m.DispatchRun, index: int, *, received_by: str | None = None,
                 reason: str | None = None, returned: dict | None = None, why: str | None = None,
-                at: datetime | None = None) -> m.DispatchRun:
+                at: datetime | None = None, key: str | None = None) -> m.DispatchRun:
     """The driver hands over one stop, or says why they couldn't. The run completes itself after its last stop.
-    `returned` holds the boxes of each product the shop sent back out of an accepted delivery, and `why` the reason."""
+    `returned` holds the boxes of each product the shop sent back out of an accepted delivery, and `why` the reason.
+    `key` is the stop the driver saw: it counts for more than the index, which shifts when an order is cancelled."""
+    if key:
+        index = next((i for i, st in enumerate(run.stops) if st.get("key") == key), -1)
+        if index < 0:
+            raise LifecycleError(CHANGED)
     if not 0 <= index < len(run.stops):
         raise LifecycleError("That stop isn't on this run.")
     st = run.stops[index]
     if _done(st):
-        if bool(st.get("failed")) == bool(reason):
-            return run  # the same tap sent twice
-        raise LifecycleError(f"This stop is already marked as {'not delivered' if st.get('failed') else 'delivered'}. Call the dispatcher if that's wrong.")
+        if bool(st.get("failed")) != bool(reason):
+            raise LifecycleError(f"This stop is already marked as {'not delivered' if st.get('failed') else 'delivered'}. Call the dispatcher if that's wrong.")
+        return _late_return(session, run, index, returned, why) if returned else run  # else the same tap sent twice
     if run.status != "DISPATCHED":
         raise LifecycleError("Start the run before marking stops delivered.")
     if reason and run.leg == "linehaul":
         raise LifecycleError("Trucks to a hub can't report a failed delivery. Call the dispatcher.")
     back = _returned_lines(run, st, returned, why)
     now = _when(run, at)
-    result = {"failed": True, "reason": reason, "failed_at": now.isoformat()} if reason else {
-        "delivered": True, "delivered_at": now.isoformat(), "received_by": received_by,
-        **({"returned": back, "returned_reason": why} if back else {})}
+    before = st.get("order_ids", [])
+    if reason or back:
+        _turn_away(session, run, {**st, "lines": back or st["lines"], "reason": reason or why})
+        st = run.stops[index]
+    if reason:
+        result = {"failed": True, "reason": reason, "failed_at": now.isoformat()}
+    else:
+        kept = st["lines"]
+        for ln in back:
+            kept, _ = _less(kept, ln["sku_id"], ln["boxes"])
+        result = {"delivered": True, "delivered_at": now.isoformat(), "received_by": received_by,
+                  "order_ids": _hand_over(session, {**st, "lines": kept}, now),
+                  **({"returned": back, "returned_reason": why} if back else {})}
     stops = list(run.stops)
     stops[index] = {**st, **result}
     run.stops = stops
     if all(_done(x) for x in stops):
         run.status, run.finished_at = "COMPLETED", now
     session.flush()
-    if reason:
-        _turn_away(session, stops[index])
-        session.flush()
-    elif back:
-        _turn_away(session, {**st, "lines": back, "reason": why})
-        session.flush()
-    _settle_orders(session, run, st.get("order_ids", []), now)
+    _settle_orders(session, run, before, now)
     session.commit()
     return run
 
@@ -607,8 +763,9 @@ def run_dict(r: m.DispatchRun, trucks: dict | None = None, names: dict | None = 
               "lines": [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in st.get("lines", [])]}
              for st in r.stops]
     for st in stops:
-        if st.get("returned"):
-            st["returned"] = [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in st["returned"]]
+        for kind in ("returned", "missing"):
+            if st.get(kind):
+                st[kind] = [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in st[kind]]
         if phones is not None:
             st["phone"] = phones.get(st["customer_id"])
     return {
@@ -625,5 +782,5 @@ def run_dict(r: m.DispatchRun, trucks: dict | None = None, names: dict | None = 
         "for_day": r.for_day.isoformat() if r.for_day else None,
         "leave_within_h": r.leave_within_h, "co2_kg": r.co2_kg,
         "departed_at": m.aware(r.departed_at).isoformat() if r.departed_at else None,
-        "truck_id": r.truck_id, "driver_id": t.driver_id if t else None, "status": r.status,
+        "truck_id": r.truck_id, "driver_id": r.driver_id or (t.driver_id if t else None), "status": r.status,
     }

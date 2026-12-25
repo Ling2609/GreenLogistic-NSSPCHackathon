@@ -1,23 +1,24 @@
-import { useCallback, useEffect, useState } from 'react'
-import { MessageCircle, Phone, Route as RouteIcon, Navigation, Check, Snowflake, TriangleAlert, CloudOff, Download } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { MessageCircle, Phone, Route as RouteIcon, Navigation, Check, Snowflake, CloudOff, CloudUpload, Download } from 'lucide-react'
 import { apiFetch, jsonBody, useApi, useAutoRefresh } from './api'
 import { Page, Card, ErrorBox, Notice } from './ui'
+import StopDetails from './StopDetails'
+import { handOver, perProduct } from './handOver'
 import { runStatus, num, clock, dayName, today } from './theme'
 import { useAuth } from './auth'
 import { t } from './i18n'
 import { tel, whatsapp } from './phone'
-import { applyTap, readQueue, readRuns, requestFor, writeQueue, writeRuns } from './driverQueue'
+import { applyTap, readQueue, readRefused, readRuns, requestFor, writeQueue, writeRefused, writeRuns } from './driverQueue'
 
-const reasons = ['Shop was closed', 'Customer refused the boxes', 'Boxes were damaged or spoiled', "Couldn't reach the place", 'Not enough time']
-const returnReasons = ['Boxes were damaged or spoiled', 'Shop ordered fewer', 'Wrong product', 'Customer refused the boxes']
 const isDone = (s) => s.delivered || s.failed
+const progress = r => ['PLANNED', 'DISPATCHED', 'COMPLETED'].indexOf(r.status) * 1000 + r.stops.filter(isDone).length
 
 function directions(stop) {
   return `https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lon}&travelmode=driving`
 }
 
 function products(stop) {
-  return (stop.lines || []).map(l => `${num(l.boxes)} ${l.name || l.sku_id}`).join(', ')
+  return perProduct(stop.lines).map(l => `${num(l.boxes)} ${l.name || l.sku_id}`).join(', ')
 }
 
 const eta = (run, stop) => new Date(new Date(run.departed_at).getTime() + (stop.drive_h ?? stop.arrival_h) * 3600_000)
@@ -30,64 +31,18 @@ function message(run, stop) {
     : t('Hello {place}, this is about your delivery ({boxes}).', values)
 }
 
-// Who took the boxes, or why nobody could. Opens under the stop so one tap on Delivered stays enough on a normal day.
-function StopDetails({ id, stop, onDeliver, onFail }) {
-  const [name, setName] = useState('')
-  const [reason, setReason] = useState('')
-  const [back, setBack] = useState({}) // product -> boxes sent back
-  const [why, setWhy] = useState('')
-  const lines = stop.lines || []
-  const returned = lines.map(l => ({ sku_id: l.sku_id, name: l.name, boxes: Number(back[l.sku_id]) || 0 })).filter(x => x.boxes > 0)
-  const total = returned.reduce((n, x) => n + x.boxes, 0)
-  const valid = total > 0 && total < stop.boxes && returned.every(x => Number.isInteger(x.boxes) && x.boxes <= lines.find(l => l.sku_id === x.sku_id).boxes)
-  return (
-    <details className="stop-details">
-      <summary>{t('Add who received it, or report a problem')}</summary>
-      <div className="stop-details-row">
-        <div className="field">
-          <label htmlFor={`${id}-by`}>{t('Received by')}</label>
-          <input id={`${id}-by`} className="input" maxLength={120} autoComplete="off" value={name} onChange={e => setName(e.target.value)} />
-        </div>
-        <button type="button" className="btn btn-sm" disabled={!name.trim()} onClick={() => onDeliver(name.trim())}><Check size={15} aria-hidden="true" /> {t('Delivered to them')}</button>
-      </div>
-      {stop.boxes > 1 && (
-        <fieldset className="stop-short">
-          <legend>{t('Some boxes sent back')}</legend>
-          <div className="stop-short-lines">
-            {lines.map(l => (
-              <div key={l.sku_id} className="field">
-                <label htmlFor={`${id}-${l.sku_id}`}>{t('{product}, of {n}', { product: l.name || l.sku_id, n: num(l.boxes) })}</label>
-                <input id={`${id}-${l.sku_id}`} className="input" type="number" min="0" max={l.boxes} step="1" inputMode="numeric" placeholder="0" value={back[l.sku_id] ?? ''} onChange={e => setBack({ ...back, [l.sku_id]: e.target.value })} />
-              </div>
-            ))}
-          </div>
-          <div className="stop-details-row">
-            <div className="field">
-              <label htmlFor={`${id}-back`}>{t('Why they came back')}</label>
-              <select id={`${id}-back`} className="input" value={why} onChange={e => setWhy(e.target.value)}>
-                <option value="">{t('Choose a reason')}</option>
-                {returnReasons.map(r => <option key={r} value={r}>{t(r)}</option>)}
-              </select>
-            </div>
-            <button type="button" className="btn btn-sm" disabled={!valid || !why} onClick={() => onDeliver(name.trim(), { returned, reason: why })}><Check size={15} aria-hidden="true" /> {t('Deliver the rest')}</button>
-          </div>
-        </fieldset>
-      )}
-      <div className="stop-details-row">
-        <div className="field">
-          <label htmlFor={`${id}-why`}>{t("Couldn't deliver")}</label>
-          <select id={`${id}-why`} className="input" value={reason} onChange={e => setReason(e.target.value)}>
-            <option value="">{t('Choose a reason')}</option>
-            {reasons.map(r => <option key={r} value={r}>{t(r)}</option>)}
-          </select>
-        </div>
-        <button type="button" className="btn btn-sm btn-bad" disabled={!reason} onClick={() => onFail(reason)}><TriangleAlert size={15} aria-hidden="true" /> {t('Not delivered')}</button>
-      </div>
-    </details>
-  )
-}
+// At a farm on the way to a hub, the boxes to load there; the run's stops only name what comes off the truck
+const loadAt = (run, farm) => products({ lines: run.pickups?.find(p => p.farm_id === farm)?.lines })
 
 function RunCard({ run, onStart, onDeliver, onFail }) {
+  const [drafts, setDrafts] = useState({}) // stop -> what is typed under it
+  const [wrong, setWrong] = useState(null) // the stop whose details need a look first
+  // The big button takes along what was typed under the stop, so nothing typed gets lost
+  const handedOver = (s, i) => {
+    const { name, short, wrong: why } = handOver(s, drafts[i])
+    setWrong(why ? { i, why } : null)
+    if (!why) onDeliver(run, i, name, short)
+  }
   const done = run.stops.filter(isDone).length
   const next = run.stops.findIndex(s => !isDone(s))
   const rolling = run.status === 'DISPATCHED'
@@ -101,6 +56,7 @@ function RunCard({ run, onStart, onDeliver, onFail }) {
           <p className="small muted">
             {t('Truck {truck}, {boxes} boxes, about {km} km and {hours} h', { truck: run.truck_id, boxes: num(run.boxes), km: num(run.km), hours: num(run.hours, 1) })}
           </p>
+          {toHub && !run.stops.some(isDone) && <p className="small">{t('Load at {place}: {boxes}', { place: run.origin_name, boxes: loadAt(run, run.origin_id) })}</p>}
           {run.status === 'PLANNED' && run.for_day > today() && <p className="small"><strong>{t('Leaves {day}', { day: dayName(run.for_day) })}</strong></p>}
         </div>
         <div className="driver-run-tags">
@@ -125,7 +81,7 @@ function RunCard({ run, onStart, onDeliver, onFail }) {
               <span className="stop-n" aria-hidden="true">{s.failed ? '!' : s.delivered ? <Check size={14} strokeWidth={3} /> : i + 1}</span>
               <div className="driver-stop-body">
                 <strong>{s.name}</strong>
-                <span className="small muted">{products(s) || t('{n} boxes', { n: num(s.boxes) })}</span>
+                <span className="small muted">{toHub && i < run.stops.length - 1 ? t('Load {boxes}', { boxes: loadAt(run, s.customer_id) }) : products(s) || t('{n} boxes', { n: num(s.boxes) })}</span>
                 {s.delivered && s.delivered_at && <span className="small muted">{t(s.received_by ? '{done} at {time}, received by {name}' : '{done} at {time}', { done: doneWord(i), time: clock(s.delivered_at), name: s.received_by })}</span>}
                 {s.returned && <span className="small is-bad-text">{t('Sent back {boxes}: {reason}', { boxes: products({ lines: s.returned }), reason: t(s.returned_reason) })}</span>}
                 {s.failed && <span className="small is-bad-text">{t('Not delivered: {reason}', { reason: t(s.reason) })}</span>}
@@ -143,7 +99,7 @@ function RunCard({ run, onStart, onDeliver, onFail }) {
                     <Navigation size={15} aria-hidden="true" /> {t('Directions')}
                   </a>
                   {rolling && (
-                    <button type="button" className={`btn btn-sm ${isNext ? '' : 'btn-quiet'}`} onClick={() => onDeliver(run, i)}>
+                    <button type="button" className={`btn btn-sm ${isNext ? '' : 'btn-quiet'}`} onClick={() => handedOver(s, i)}>
                       <Check size={15} aria-hidden="true" /> {doneWord(i)}
                     </button>
                   )}
@@ -155,7 +111,8 @@ function RunCard({ run, onStart, onDeliver, onFail }) {
                   <a className="btn btn-quiet btn-sm" href={whatsapp(s.phone, message(run, s))} target="_blank" rel="noreferrer"><MessageCircle size={15} aria-hidden="true" /> WhatsApp<span className="sr-only"> {s.name}</span></a>
                 </div>
               )}
-              {isNext && !toHub && <StopDetails id={`s-${run.id}-${i}`} stop={s} onDeliver={(name, short) => onDeliver(run, i, name, short)} onFail={why => onFail(run, i, why)} />}
+              {wrong?.i === i && !isDone(s) && <p role="alert" className="small is-bad-text stop-wrong">{t('Check the boxes sent back first.')} {wrong.why}</p>}
+              {rolling && !isDone(s) && !toHub && <StopDetails id={`s-${run.id}-${i}`} stop={s} draft={drafts[i]} onDraft={d => { setDrafts(x => ({ ...x, [i]: d })); setWrong(null) }} onDeliver={(name, short) => onDeliver(run, i, name, short)} onFail={why => onFail(run, i, why)} />}
             </li>
           )
         })}
@@ -172,8 +129,9 @@ function RunCard({ run, onStart, onDeliver, onFail }) {
   )
 }
 
-// Taps go to the server one at a time, in order. One sender at a time, however many events ask for it.
+// Taps go to the server one at a time, in order. One sender at a time, however many events or open tabs ask for it.
 let sending = null
+const alone = (send) => (navigator.locks ? navigator.locks.request('gl-driver-send', send) : send())
 
 // Chrome offers to install the app; show that as a button
 function InstallButton() {
@@ -198,7 +156,7 @@ export default function DriverPage() {
   const [local, setLocal] = useState({}) // run id -> latest copy the server sent back
   const [queue, setQueue] = useState(() => readQueue(user.id))
   const [offline, setOffline] = useState(false)
-  const [error, setError] = useState('')
+  const [refused, setRefused] = useState(() => readRefused(user.id)) // stays until the driver has read it
   const [status, setStatus] = useState(null) // what the last tap did
   const { refresh } = runs
 
@@ -210,7 +168,7 @@ export default function DriverPage() {
         const drop = (bad) => { writeQueue(user.id, readQueue(user.id).filter(t => !bad(t))); setQueue(readQueue(user.id)) }
         const [path, method, body] = requestFor(tap)
         try {
-          const run = await apiFetch(path, jsonBody(method, body))
+          const run = await apiFetch(path, { ...jsonBody(method, body), timeout: 30_000 })
           setLocal(l => ({ ...l, [run.id]: run }))
           setOffline(false)
           drop(t => t.id === tap.id)
@@ -221,15 +179,19 @@ export default function DriverPage() {
             return
           }
           // The server said no. Without its start, a run's later taps can't be accepted either.
+          setOffline(false)
+          setStatus(null)
           const lost = readQueue(user.id).filter(t => t.run_id === tap.run_id).length - 1
           drop(t => (tap.type === 'start' ? t.run_id === tap.run_id : t.id === tap.id))
-          setError(`${tap.name}: ${err.message}${tap.type === 'start' && lost > 0 ? ` ${t("{n} later {n:update for this run wasn't|updates for this run weren't} saved either. Tell the dispatcher what you delivered.", { n: lost })}` : ''}`)
+          const text = `${tap.name}: ${t(err.message)}${tap.type === 'start' && lost > 0 ? ` ${t("{n} later {n:update for this run wasn't|updates for this run weren't} saved either. Tell the dispatcher what you delivered.", { n: lost })}` : ''}`
+          writeRefused(user.id, [...readRefused(user.id), { id: tap.id, text }])
+          setRefused(readRefused(user.id))
           sent = true
         }
       }
       if (sent) refresh()
     }
-    sending = send().finally(() => { sending = null })
+    sending = alone(send).finally(() => { sending = null })
     return sending
   }, [user.id, refresh])
 
@@ -253,17 +215,29 @@ export default function DriverPage() {
 
   // Pick up new runs from the dispatcher without a reload
   useAutoRefresh(runs.refresh)
-  useEffect(() => { if (runs.data) writeRuns(user.id, runs.data) }, [runs.data, user.id])
+  useEffect(() => {
+    const seen = () => { setQueue(readQueue(user.id)); setRefused(readRefused(user.id)) }
+    window.addEventListener('storage', seen) // the app is open twice
+    return () => window.removeEventListener('storage', seen)
+  }, [user.id])
 
   const tap = (r, type, more = {}) => {
-    setError('')
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     writeQueue(user.id, [...readQueue(user.id), { id, run_id: r.id, type, at: new Date().toISOString(), name: r.run_code, ...more }])
     setQueue(readQueue(user.id))
     // A tap made while an earlier one is being sent goes right after it
     Promise.resolve(flush()).then(() => { if (readQueue(user.id).some(t => t.id === id)) flush() })
   }
-  const start = (r) => { setStatus(null); tap(r, 'start') }
+  const start = (r) => {
+    const out = open.find(x => x.id !== r.id && x.truck_id === r.truck_id && x.status === 'DISPATCHED')
+    if (out) {
+      setStatus({ ok: false, text: t('Finish run {run} first: truck {truck} is still out on it.', { run: out.run_code, truck: r.truck_id }) })
+      return
+    }
+    if (r.for_day > today() && !window.confirm(t('This run leaves {day}, not today. Start it now?', { day: dayName(r.for_day) }))) return
+    setStatus(null)
+    tap(r, 'start', { keys: r.stops.map(s => s.key).filter(Boolean) })
+  }
   // A finished run leaves the list, so say what became of it and what comes next
   const report = (r, i, outcome) => {
     const stops = r.stops.map((s, k) => (k === i ? { ...s, ...outcome } : s))
@@ -279,15 +253,17 @@ export default function DriverPage() {
     const then = next ? t('Next: run {run} from {place}.', { run: next.run_code, place: next.origin_name }) : t('That was your last run.')
     setStatus({ ok: true, text: `${t('Run {run} is finished.', { run: r.run_code })} ${how} ${then}` })
   }
-  const deliver = (r, i, name, short) => { tap(r, 'delivered', { stop: i, received_by: name || null, ...short }); report(r, i, { delivered: true, returned: short?.returned }) }
-  const fail = (r, i, reason) => { tap(r, 'failed', { stop: i, reason }); report(r, i, { failed: true }) }
+  const deliver = (r, i, name, short) => { tap(r, 'delivered', { stop: i, key: r.stops[i].key, received_by: name || null, ...short }); report(r, i, { delivered: true, returned: short?.returned }) }
+  const fail = (r, i, reason) => { tap(r, 'failed', { stop: i, key: r.stops[i].key, reason }); report(r, i, { failed: true }) }
 
   // The server's newest copy, then whatever is still waiting to be sent on top of it
-  const progress = r => ['PLANNED', 'DISPATCHED', 'COMPLETED'].indexOf(r.status) * 1000 + r.stops.filter(isDone).length
-  const list = (runs.data || runs.previous || saved)
-    .map(r => (local[r.id] && progress(local[r.id]) >= progress(r) ? local[r.id] : r))
-    .map(r => queue.reduce(applyTap, r))
-  const open = list.filter(r => r.status !== 'COMPLETED').sort((a, b) => (a.status === 'DISPATCHED' ? -1 : 0) - (b.status === 'DISPATCHED' ? -1 : 0))
+  const known = useMemo(() => (runs.data || runs.previous || saved)
+    .map(r => (local[r.id] && progress(local[r.id]) >= progress(r) ? local[r.id] : r)), [runs.data, runs.previous, saved, local])
+  useEffect(() => { if (runs.data || runs.previous) writeRuns(user.id, known) }, [known, runs.data, runs.previous, user.id])
+  const list = known.map(r => queue.reduce(applyTap, r))
+  // The run on the road first, then by day, then in the order the dispatcher wants them to leave
+  const open = list.filter(r => r.status !== 'COMPLETED').sort((a, b) => (b.status === 'DISPATCHED') - (a.status === 'DISPATCHED')
+    || String(a.for_day).localeCompare(String(b.for_day)) || a.id - b.id)
   const done = list.filter(r => r.status === 'COMPLETED')
   const stopsLeft = open.reduce((n, r) => n + r.stops.filter(s => !isDone(s)).length, 0)
   const first = !runs.data && !runs.previous && !saved.length
@@ -298,6 +274,12 @@ export default function DriverPage() {
       intro={open.length ? t('{runs} {runs:run|runs} to drive, {stops} {stops:stop|stops} left.', { runs: open.length, stops: stopsLeft }) : t('Runs on your truck, stop by stop, in driving order.')}>
       <InstallButton />
       {first && runs.error && <ErrorBox message={runs.error} onRetry={runs.reload} />}
+      {!first && !noSignal && waiting && (
+        <div role="status" className="notice is-warn" style={{ marginBottom: 14 }}>
+          <CloudUpload size={18} aria-hidden="true" />
+          <span>{t("{n} {n:update is|updates are} being sent. {n:It's|They're} saved on this phone until the server has {n:it|them}.", { n: queue.length })}</span>
+        </div>
+      )}
       {!first && noSignal && (
         <div role="status" className="notice is-warn" style={{ marginBottom: 14 }}>
           <CloudOff size={18} aria-hidden="true" />
@@ -306,7 +288,13 @@ export default function DriverPage() {
             : t('You can keep working: what you tap is saved on this phone and sent later.')}</span>
         </div>
       )}
-      {error && <div role="alert" className="notice is-bad" style={{ marginBottom: 14 }}>{error}</div>}
+      {refused.length > 0 && (
+        <div role="alert" className="notice is-bad refused" style={{ marginBottom: 14 }}>
+          <strong>{t("{n} {n:update wasn't|updates weren't} saved", { n: refused.length })}</strong>
+          <ul>{refused.map(x => <li key={x.id}>{x.text}</li>)}</ul>
+          <button type="button" className="btn btn-quiet btn-sm" onClick={() => { writeRefused(user.id, []); setRefused([]) }}>{t("I've read this")}</button>
+        </div>
+      )}
       <Notice status={status} style={{ marginBottom: 14 }} />
       {first && runs.loading && <div className="skeleton" style={{ height: 160 }} />}
       {!first && open.length === 0 && (

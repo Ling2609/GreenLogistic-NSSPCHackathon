@@ -146,17 +146,18 @@ const savedUser = () => {
 
 function App() {
   const lang = useLanguage() // a new language draws every page again
-  // undefined: still checking a saved session; null: signed out
-  const [user, setUser] = useState(getToken() ? undefined : null)
+  // undefined: still checking a saved session; null: signed out. Someone known starts at once, before the server answers
+  const [user, setUser] = useState(() => (getToken() ? savedUser() || undefined : null))
+  const [ended, setEnded] = useState(null) // the user whose session just ran out
 
   useEffect(() => {
-    if (user !== undefined) return
-    apiFetch('/api/auth/me').then(setUser).catch(err => {
-      const known = err.status !== 401 && savedUser() // no answer from the server isn't a reason to sign out
-      if (!known) setToken(null)
-      setUser(known || null)
+    if (!getToken()) return
+    apiFetch('/api/auth/me').then(me => setUser(old => (JSON.stringify(old) === JSON.stringify(me) ? old : me))).catch(err => {
+      if (err.status === 401 || savedUser()) return // signed out below, or no answer: that isn't a reason to sign out
+      setToken(null)
+      setUser(null)
     })
-  }, [user])
+  }, [])
   useEffect(() => { setLanguageRole(user ? user.role : null) }, [user])
   useEffect(() => {
     if (user) localStorage.setItem(USER_KEY, JSON.stringify(user))
@@ -164,7 +165,7 @@ function App() {
   }, [user])
 
   useEffect(() => {
-    const out = () => setUser(null)
+    const out = () => { setEnded(savedUser()); setUser(null) }
     window.addEventListener('gl-signed-out', out)
     return () => window.removeEventListener('gl-signed-out', out)
   }, [])
@@ -174,11 +175,12 @@ function App() {
     if (unsent && !window.confirm(t("{n} {n:delivery update hasn't|delivery updates haven't} been sent yet. They stay on this phone and are sent the next time you sign in here. Sign out anyway?", { n: unsent }))) return
     apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
     setToken(null)
+    setEnded(null)
     setUser(null)
   }
 
   if (user === undefined) return <div className="login"><div className="map-loading"><Spinner /> {t('Checking your session…')}</div></div>
-  if (user === null) return <LoginPage onSignedIn={setUser} />
+  if (user === null) return <LoginPage ended={ended} onSignedIn={u => { setEnded(null); setUser(u) }} />
 
   return (
     <AuthContext.Provider value={{ user, signOut }}>

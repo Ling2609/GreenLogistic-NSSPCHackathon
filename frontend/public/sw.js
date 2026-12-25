@@ -2,6 +2,7 @@
 // and the driver page keeps its own copy of the runs.
 const CACHE = 'gl-app'
 // Servers answer with Vary headers, and these files are the same whatever the request looked like
+const PATIENCE_MS = 3000
 const SAME = { ignoreVary: true }
 
 async function saveApp(response) {
@@ -28,10 +29,14 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url)
   if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return
   if (event.request.mode === 'navigate') {
-    event.respondWith(fetch(event.request).then(response => {
+    const fresh = fetch(event.request).then(response => {
       if (response.ok && (response.headers.get('Content-Type') || '').includes('text/html')) event.waitUntil(saveApp(response.clone()).catch(() => {}))
       return response
-    }).catch(async () => (await caches.match('/', SAME)) || Response.error()))
+    })
+    event.waitUntil(fresh.catch(() => {})) // a late answer still brings the new release
+    // With a weak signal or a server that is waking up, open the saved app instead of a blank page
+    const saved = async () => (await caches.match('/', SAME)) || fresh
+    event.respondWith(Promise.race([fresh.catch(saved), new Promise(done => setTimeout(done, PATIENCE_MS)).then(saved)]).catch(() => Response.error()))
     return
   }
   event.respondWith(caches.match(event.request, SAME).then(hit => hit || fetch(event.request).then(response => {

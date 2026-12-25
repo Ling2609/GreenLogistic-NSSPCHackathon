@@ -128,9 +128,9 @@ Each person signs in and lands on the screen for their job.
 
 | Who | Home screen | What they do there |
 | --- | --- | --- |
-| Dispatcher | Today's dispatch | Three steps: **Confirm orders**, **Plan the trucks** (each option shows its cost for today's orders, the cheapest is picked for you), **Send trucks out**. Any run can be moved to another truck, and a plan can be undone until its first truck leaves. Runs from earlier plans that aren't finished stay on the board. **Print run sheet** prints the plan. |
+| Dispatcher | Today's dispatch | Three steps: **Confirm orders**, **Plan the trucks** (each option shows its cost for today's orders, the cheapest is picked for you), **Send trucks out**. Any run can be moved to another truck, and a plan can be undone until its first truck leaves. Each plan has its own card, and runs that aren't finished stay on the board. When a driver phones in instead of using the app, open **Stops** on the run and record each hand-over for them. **Print run sheet** prints the plan. |
 | Farm manager | My farm | What to pack for each truck, product by product, and **What you can send**: set how many boxes of each product the farm can supply a day (0 when it's out). **What to harvest next week** estimates the farm's share of coming orders. |
-| Hub operator | My hub | Trucks coming in from farms and trucks going out to customers, when the plan uses hubs. Tap **Boxes received** when a truck arrives and **Loaded, send out** when one leaves; a delivery can't leave before its boxes have arrived. |
+| Hub operator | My hub | Trucks coming in from farms and trucks going out to customers, when the plan uses hubs. Tap **Boxes received** when a truck arrives and **Loaded, send out** when one leaves; a delivery can't leave before its boxes have arrived. A truck can be checked in even if its driver never pressed Start. **Fewer boxes arrived?** reports missing ones: they come off the last deliveries, and the dispatcher sees which orders are short. |
 | Buyer | My orders | Order for their own shop, see which truck an order is on and when to expect it, order the same again, and cancel orders that aren't confirmed yet. |
 | Driver | My runs | Start a run, open directions to each stop, and tap **Delivered** at each customer, adding who received it if needed, or give a reason when it couldn't be delivered. Orders become **Delivered** stop by stop, and the run completes itself after the last stop. |
 
@@ -253,6 +253,9 @@ npx playwright install chromium && npm run e2e     # browser: a whole day, phone
 | `POST /api/runs/{id}/stops/{n}/delivered`, `.../failed` | Hand over a stop (`received_by` optional; `returned` boxes per product with a `reason`), or say why it failed (`reason`) |
 | `GET /api/reports/results?weeks=4`, `GET /api/reports/deliveries.csv` | Results of finished plans; every hand-over as CSV |
 | `GET /api/forecast?extra_pct=20` | Expected orders for the next 7 days, per product and farm |
+| `GET /api/dispatch/open` | Every plan with unfinished runs, then today's finished ones |
+| `POST /api/runs/{id}/missing` | Boxes a truck should have brought to a hub but didn't (`missing` per product, `reason`) |
+| `DELETE /api/trucks/{id}`, `/api/customers/{id}`, `/api/setup/{kind}/{id}` | Remove something nothing depends on |
 | `GET /api/runs/open` | Unfinished runs from every plan |
 | `GET /api/site/today` | A farm's loads, or a hub's trucks in and out, on the latest plan |
 | `GET/PATCH /api/farm/supply` | A farm's boxes per product it can send |

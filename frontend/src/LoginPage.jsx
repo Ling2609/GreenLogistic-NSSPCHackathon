@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { LogIn } from 'lucide-react'
 import { apiFetch, jsonBody, setToken } from './api'
 import { Spinner } from './ui'
+import { readQueue } from './driverQueue'
 import LanguagePicker from './LanguagePicker'
 import { t } from './i18n'
 
@@ -13,8 +14,9 @@ const demo = [
   ['driver@demo.local', 'Driver'],
 ]
 
-export default function LoginPage({ onSignedIn }) {
-  const [email, setEmail] = useState('')
+export default function LoginPage({ onSignedIn, ended }) {
+  const [email, setEmail] = useState(ended?.email || '')
+  const unsent = ended ? readQueue(ended.id).length : 0
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -58,6 +60,11 @@ export default function LoginPage({ onSignedIn }) {
         <p className="muted small" style={{ margin: '4px 0 18px' }}>
           {setup ? 'Create the first dispatcher account. You add everyone else from inside.' : t('Plan deliveries from highland farms to customers.')}
         </p>
+        {ended && !setup && (
+          <div role="status" className="notice is-warn" style={{ marginBottom: 14 }}>
+            <span>{t('Your session has ended. Sign in again to go on.')}{unsent > 0 && ` ${t("{n} {n:delivery update is|delivery updates are} safe on this phone and sent after you sign in.", { n: unsent })}`}</span>
+          </div>
+        )}
         {!setup && <LanguagePicker />}
         {setup && <>
           <div className="field" style={{ marginBottom: 14 }}>

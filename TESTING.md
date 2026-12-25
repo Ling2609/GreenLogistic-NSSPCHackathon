@@ -24,8 +24,10 @@ Every kind of test the project has, how to run it, and the latest results.
 
 | Kind | Result |
 | --- | --- |
-| Unit, integration, security, performance | 143 passed. The operations, real-use, every-week and billing tests also passed (58) on PostgreSQL 16 |
-| Browser: all seven files | 37 passed, in two parallel groups |
+| Unit, integration, security, performance | 188 passed. The operations, real-use, every-week, billing and tester-findings tests also passed (103) on PostgreSQL 16 |
+| Browser: all eight files | 44 passed, in two parallel groups |
+| Exploratory testing | Five independent testers (driver on a phone, farm and hub, dispatcher, shop, edge cases) reported about 60 problems. The main ones are listed below, and their checks were repeated after the fixes |
+| Random changes | Six people at once planning, cancelling, delivering and undoing at random: boxes on trucks and boxes delivered always matched the orders, with no server errors |
 | Lint and build | Clean |
 | Load (23 December, not repeated since): 20 people at once for 30 s, about 27 requests a second | 0 errors in 838 requests. p95 under 2 s for every request type, including Option C hub plans |
 | Nightly backup script | Run against PostgreSQL 16: writes a readable copy, removes old ones only after that, and keeps the last good copy when the database can't be reached |
@@ -38,6 +40,16 @@ Every kind of test the project has, how to run it, and the latest results.
 
 | Found by | Problem | Fix |
 | --- | --- | --- |
+| Testers | Two dispatchers planning at the same moment put the same orders on two trucks, and two taps at once could lose one | Changes to orders, plans and runs happen one at a time, on SQLite and PostgreSQL |
+| Testers | A tap sent late from a driver's phone could mark the wrong shop as delivered after the run had changed | Every stop has its own key; a tap for a stop that moved or went is refused and explained |
+| Testers | A failed order that was planned again could be marked delivered by its old truck | A failed order leaves the old run |
+| Testers | An order sent twice on a bad connection was added twice | The second copy is recognised |
+| Testers | Importing a workbook could remove products and customers that delivered orders and statements still needed | They are kept |
+| Testers | A bad cell in a workbook gave a vague error or a wrong plan | The message names the sheet, the row and what's wrong |
+| Testers | A hub couldn't check in a truck whose driver never pressed Start, or say that fewer boxes came | Both are possible, and the dispatcher sees which orders are short |
+| Testers | With a second plan, the board hid the first one's trucks | One card per plan |
+| Replaying the testers' checks | A truck disappeared from the hub's page right after check-in when a newer plan existed, so missing boxes couldn't be reported | Runs finished in the last 12 hours stay |
+| Replaying the testers' checks | The API could make a real plan with a "more demand" scenario, loading boxes nobody ordered | Refused |
 | Security (role matrix) | Any signed-in person, including buyers and drivers, could list the workbook import history | Only dispatchers can |
 | Accessibility | Small grey text (3.9:1) and the orange warning text (4.1:1) were below the 4.5:1 contrast minimum; the Fleet table used series colours for header text (2.8:1) | Darker text tokens (5.3:1 and 5.2:1); headers in text colour with a coloured dot |
 | Accessibility | Two headings called "Accounts" on one page | The list is now "Everyone who can sign in" |

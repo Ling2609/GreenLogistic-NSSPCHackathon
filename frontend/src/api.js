@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { t } from './i18n'
 
 // One place for the API address. Set VITE_API_URL in frontend/.env to point somewhere else.
 export const API_BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
@@ -9,14 +10,14 @@ const TIMEOUT_MS = 120000
 // The sign-in token lives in localStorage so a refresh keeps you signed in.
 const TOKEN_KEY = 'gl-token'
 export const getToken = () => localStorage.getItem(TOKEN_KEY)
-export const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY))
+export const setToken = (token) => (token ? localStorage.setItem(TOKEN_KEY, token) : localStorage.removeItem(TOKEN_KEY))
 export const authHeaders = () => (getToken() ? { Authorization: `Bearer ${getToken()}` } : {})
 
 // fetch JSON from the API. Throws an Error with a readable message when the
 // API is down, slow, or answers with an error.
-export async function apiFetch(path, options = {}) {
+export async function apiFetch(path, { timeout = TIMEOUT_MS, ...options } = {}) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeout)
   let response
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -24,11 +25,11 @@ export async function apiFetch(path, options = {}) {
     })
   } catch (err) {
     if (err.name === 'AbortError') {
-      throw Object.assign(new Error('The server took too long to answer. Try again in a moment.', { cause: err }), { offline: true })
+      throw Object.assign(new Error(t('The server took too long to answer. Try again in a moment.'), { cause: err }), { offline: true })
     }
     // offline: nothing came back at all, so a page can keep the work and send it later
-    const help = import.meta.env.DEV ? ` Is the backend running at ${API_BASE} (uvicorn main:app --reload)?` : ' Check the connection and try again.'
-    throw Object.assign(new Error(`Can't reach the server.${help}`, { cause: err }), { offline: true })
+    const help = import.meta.env.DEV ? ` Is the backend running at ${API_BASE} (uvicorn main:app --reload)?` : ''
+    throw Object.assign(new Error(t("Can't reach the server. Check the connection and try again.") + help, { cause: err }), { offline: true })
   } finally {
     clearTimeout(timer)
   }
@@ -93,7 +94,7 @@ export async function download(path, filename) {
   try {
     response = await fetch(`${API_BASE}${path}`, { headers: authHeaders() })
   } catch (err) {
-    throw new Error("Can't reach the server. Check the connection and try again.", { cause: err })
+    throw new Error(t("Can't reach the server. Check the connection and try again."), { cause: err })
   }
   if (!response.ok) throw new Error(`The download failed with error ${response.status}.`)
   const url = URL.createObjectURL(await response.blob())

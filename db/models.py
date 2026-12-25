@@ -111,6 +111,8 @@ class Order(Base):
     note: Mapped[str | None] = mapped_column(String(255))  # why it wasn't supplied or delivered
     price_rm: Mapped[float | None] = mapped_column(Float)  # a box, when it was ordered
     deliver_on: Mapped[date | None] = mapped_column(Date)  # None: on the next plan
+    request_id: Mapped[str | None] = mapped_column(String(40), index=True)  # the form that sent it, so a retry adds nothing
+    split_from: Mapped[int | None] = mapped_column(Integer)  # the order these boxes were first part of
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -126,6 +128,7 @@ class RepeatOrder(Base):
     max_lead_time_h: Mapped[float] = mapped_column(Float, default=48)
     weekdays: Mapped[list] = mapped_column(JSON, default=list)  # 0 is Monday
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    request_id: Mapped[str | None] = mapped_column(String(40))
     added_until: Mapped[date | None] = mapped_column(Date)  # orders exist for its days up to and including this one
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -218,6 +221,7 @@ class DispatchRun(Base):
     path: Mapped[list] = mapped_column(JSON, default=list)
     pickups: Mapped[list | None] = mapped_column(JSON, default=list)  # [{farm_id, lines}] loaded at each farm
     truck_id: Mapped[str | None] = mapped_column(ForeignKey("trucks.truck_id", ondelete="SET NULL"))
+    driver_id: Mapped[int | None] = mapped_column(Integer)  # who drives it, from the moment it left
     status: Mapped[str] = mapped_column(String(20), default="PLANNED")
     co2_kg: Mapped[float | None] = mapped_column(Float)
     for_day: Mapped[date | None] = mapped_column(Date)

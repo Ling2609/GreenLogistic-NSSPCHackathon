@@ -174,11 +174,11 @@ def test_half_delivered_order_is_split(make, fails_first):
         d.post(f"/api/runs/{runs[0]['id']}/stops/0/delivered")
     else:
         d.post(f"/api/runs/{runs[0]['id']}/stops/0/delivered")
-        assert orders(d)[oid]["status"] == "DISPATCHED"  # the other truck is still coming
+        o = orders(d)
+        assert (o[oid]["status"], o[oid]["boxes"]) == ("DISPATCHED", runs[1]["boxes"])  # the other truck is still coming
+        assert (o[max(o)]["status"], o[max(o)]["split_from"]) == ("DELIVERED", oid)  # and this shows what came already
         d.post(f"/api/runs/{runs[1]['id']}/stops/0/failed", json={"reason": "Boxes were damaged or spoiled"})
-    o = orders(d)
-    assert (o[oid]["status"], o[oid]["boxes"]) == ("DELIVERED", runs[0]["boxes"])
-    assert (o[max(o)]["status"], o[max(o)]["boxes"]) == ("FAILED", runs[1]["boxes"])
+    assert {(o["status"], o["boxes"]) for o in orders(d).values() if o["status"] != "CANCELLED"} == {("DELIVERED", runs[0]["boxes"]), ("FAILED", runs[1]["boxes"])}
 
 
 @pytest.mark.parametrize("option", ["A", "B", "C"])

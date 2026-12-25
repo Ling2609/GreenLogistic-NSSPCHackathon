@@ -51,10 +51,16 @@ def read(content: bytes) -> dict:
         if not unpack.eof:
             raise BackupError("This backup file is cut off. Download it again.")
         data = json.loads(raw)
-        good = data["format"] == FORMAT and isinstance(data["tables"], dict) and str(data["version"]).isdigit()
+        good = data["format"] == FORMAT and isinstance(data["tables"], dict) and str(data["version"]).isdecimal()
+        if good:
+            datetime.fromisoformat(data["made_at"])
+            for t in _tables():
+                rows = data["tables"].get(t.name)
+                if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+                    raise BackupError(f"This backup is damaged: its list of {t.name.replace('_', ' ')} is missing. Use another one.")
     except BackupError:
         raise
-    except (zlib.error, ValueError, KeyError, TypeError):
+    except (zlib.error, ValueError, KeyError, TypeError, RecursionError):
         good = False
     if not good:
         raise BackupError("This isn't a GreenLogistics backup file.")

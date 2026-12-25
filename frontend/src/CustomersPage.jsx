@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Store, Plus, Search, Pencil } from 'lucide-react'
+import { Store, Plus, Search, Pencil, Trash2 } from 'lucide-react'
 import { apiFetch, useApi } from './api'
 import { Page, Card, ErrorBox, Spinner, Notice } from './ui'
 import { tel } from './phone'
@@ -39,7 +39,7 @@ export default function CustomersPage() {
       const body = JSON.stringify({ customer_name: form.customer_name, state: form.state, phone: form.phone, lat: parseFloat(form.lat), lon: parseFloat(form.lon) })
       const headers = { 'Content-Type': 'application/json' }
       const c = editing
-        ? await apiFetch(`/api/customers/${editing}`, { method: 'PATCH', headers, body })
+        ? await apiFetch(`/api/customers/${encodeURIComponent(editing)}`, { method: 'PATCH', headers, body })
         : await apiFetch('/api/customers', { method: 'POST', headers, body })
       setStatus({ ok: true, text: editing ? `Saved ${c.customer_name}.` : `Added ${c.customer_name} as ${c.customer_id}. You can now take orders for them.` })
       stopEdit()
@@ -48,6 +48,17 @@ export default function CustomersPage() {
       setStatus({ ok: false, text: err.message })
     } finally {
       setBusy(false)
+    }
+  }
+
+  const remove = async (c) => {
+    if (!window.confirm(`Remove ${c.customer_name}? This can't be undone.`)) return
+    try {
+      setStatus({ ok: true, text: (await apiFetch(`/api/customers/${encodeURIComponent(c.customer_id)}`, { method: 'DELETE' })).message })
+      if (editing === c.customer_id) stopEdit()
+      customers.refresh()
+    } catch (err) {
+      setStatus({ ok: false, text: err.message })
     }
   }
 
@@ -117,6 +128,7 @@ export default function CustomersPage() {
                     <td data-label="Location"><a href={`https://www.google.com/maps?q=${c.lat},${c.lon}`} target="_blank" rel="noreferrer">{c.lat.toFixed(3)}, {c.lon.toFixed(3)}</a></td>
                     <td className="row-actions">
                       <button type="button" className="btn btn-quiet btn-sm" onClick={() => startEdit(c)}><Pencil size={14} aria-hidden="true" /> Edit</button>
+                      <button type="button" className="btn btn-quiet btn-sm" onClick={() => remove(c)}><Trash2 size={14} aria-hidden="true" /> Remove<span className="sr-only"> {c.customer_name}</span></button>
                     </td>
                   </tr>
                 ))}

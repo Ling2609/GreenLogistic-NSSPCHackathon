@@ -66,7 +66,7 @@ test('dispatcher sees the boxes, prints delivery notes and corrects a price on t
   await go(page, 'Orders')
   await expect(page.locator('tbody tr', { hasText: shop.name }).filter({ hasText: 'Boxes were damaged or spoiled' }).first()).toContainText('2')
   await go(page, "Today's dispatch")
-  await page.getByRole('link', { name: 'Delivery notes' }).click()
+  await page.getByRole('link', { name: 'Delivery notes' }).first().click()
   await expect(page.getByRole('heading', { name: /^Delivery note / }).first()).toBeVisible()
   await expect(page.locator('.note').first()).toContainText('Koperasi Kea Farm')
 

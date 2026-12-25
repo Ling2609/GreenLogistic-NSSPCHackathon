@@ -8,6 +8,7 @@ export default function ImportCard({ onImported }) {
   const history = useApi('/api/imports')
   const input = useRef(null)
   const [busy, setBusy] = useState(false)
+  const sample = history.data?.[0]?.source === 'sample'
   const [status, setStatus] = useState(null)
 
   const send = async (path, body) => {
@@ -32,6 +33,10 @@ export default function ImportCard({ onImported }) {
   const upload = (e) => {
     const file = e.target.files?.[0]
     if (!file) return
+    if (!sample && !window.confirm(`Replace the farms, products, customers, vehicles, hubs and imported orders with ${file.name}? Orders added in the app and finished deliveries stay. Download a backup first if you may want the old data back.`)) {
+      input.current.value = ''
+      return
+    }
     const form = new FormData()
     form.append('file', file)
     send('/api/import', form)
@@ -54,6 +59,11 @@ export default function ImportCard({ onImported }) {
     }
   }
 
+  const loadSample = () => {
+    if (!sample && !window.confirm('Replace your farms, products, customers, hubs and imported orders with made-up sample data? Download a backup first if you may want your data back.')) return
+    send('/api/import/sample')
+  }
+
   const last = history.data?.[0]
 
   return (
@@ -67,7 +77,7 @@ export default function ImportCard({ onImported }) {
         <button type="button" className="btn" disabled={busy} aria-busy={busy} onClick={() => input.current?.click()}>
           {busy ? <Spinner /> : <Upload size={17} aria-hidden="true" />} {busy ? 'Importing…' : 'Upload workbook'}
         </button>
-        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => send('/api/import/sample')}>Use sample data</button>
+        <button type="button" className="btn btn-quiet" disabled={busy} onClick={loadSample}>Use sample data</button>
         <button type="button" className="btn btn-quiet" disabled={busy} onClick={startEmpty}>Start empty</button>
         <Notice status={status} />
       </div>

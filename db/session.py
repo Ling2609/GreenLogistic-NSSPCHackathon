@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import threading
+from contextlib import contextmanager
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
@@ -37,6 +39,23 @@ def make_engine(url: str | None = None) -> Engine:
 
 def make_sessionmaker(engine: Engine) -> sessionmaker:
     return sessionmaker(bind=engine, expire_on_commit=False, future=True)
+
+
+_changing = threading.Lock()
+_PG_LOCK = 720341  # any number, as long as every copy of the app uses the same one
+
+
+@contextmanager
+def changing(make: sessionmaker):
+    """A session for changing orders, plans and runs. Only one change runs at a time, and it reads what the one before
+    it saved, so two people can't plan the same order twice or overwrite each other's stops. On PostgreSQL a second
+    copy of the app waits too, for example while a new version starts."""
+    with _changing, make() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            @event.listens_for(session, "after_begin")
+            def _wait_turn(_session, _transaction, connection):
+                connection.execute(text("select pg_advisory_xact_lock(:n)"), {"n": _PG_LOCK})
+        yield session
 
 
 def migrate(url: str | None = None) -> None:
