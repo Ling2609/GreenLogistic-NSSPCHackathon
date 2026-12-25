@@ -91,9 +91,23 @@ DEMO_USERS = [
     dict(email="dispatcher@demo.local", name="Dispatch planner", role="dispatcher"),
     dict(email="farm@demo.local", name="Cameron farm manager", role="farm_manager", farm_id="F_CH01"),
     dict(email="hub@demo.local", name="Cameron hub operator", role="hub_operator", hub_id="H_CH"),
-    dict(email="buyer@demo.local", name="Buyer at C001", role="buyer", customer_id="C001"),
+    dict(email="buyer@demo.local", name="Demo buyer", role="buyer", customer_id="C001"),
     dict(email="driver@demo.local", name="Driver", role="driver"),
 ]
+
+
+def has_dispatcher(session: Session) -> bool:
+    return session.scalar(select(m.User).where(m.User.role == "dispatcher", m.User.active.is_(True)).limit(1)) is not None
+
+
+def turn_off_demo_users(session: Session) -> int:
+    """Demo accounts share a published password, so once they're switched off they must stop working for good."""
+    users = session.scalars(select(m.User).where(m.User.email.like("%@demo.local"), m.User.active.is_(True))).all()
+    for u in users:
+        u.active = False
+        session.execute(delete(m.AuthToken).where(m.AuthToken.user_id == u.id))
+    session.commit()
+    return len(users)
 
 
 def ensure_demo_users(session: Session) -> bool:

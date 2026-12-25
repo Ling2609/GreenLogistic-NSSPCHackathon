@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -19,6 +19,10 @@ def aware(dt: datetime | None) -> datetime | None:
 
 # Malaysia has one time zone and no daylight saving, so a fixed offset is enough
 MYT = timezone(timedelta(hours=8))
+
+
+def today() -> date:
+    return datetime.now(MYT).date()
 
 
 class Base(DeclarativeBase):
@@ -102,6 +106,7 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
     source: Mapped[str] = mapped_column(String(20), default="manual")
     note: Mapped[str | None] = mapped_column(String(255))  # why it wasn't supplied or delivered
+    deliver_on: Mapped[date | None] = mapped_column(Date)  # None: on the next plan
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -113,6 +118,13 @@ class ImportRun(Base):
     source: Mapped[str] = mapped_column(String(20))  # workbook or sample
     counts: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Setting(Base):
+    """A value the dispatcher changes in the app, such as the diesel price."""
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[float | str | dict] = mapped_column(JSON)
 
 
 ROLES = ("dispatcher", "farm_manager", "hub_operator", "buyer", "driver")
@@ -164,6 +176,7 @@ class DispatchPlan(Base):
     option: Mapped[str] = mapped_column(String(4))
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    for_day: Mapped[date | None] = mapped_column(Date)  # the day its trucks leave
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -188,6 +201,7 @@ class DispatchRun(Base):
     truck_id: Mapped[str | None] = mapped_column(ForeignKey("trucks.truck_id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(20), default="PLANNED")
     co2_kg: Mapped[float | None] = mapped_column(Float)
+    for_day: Mapped[date | None] = mapped_column(Date)
     leave_within_h: Mapped[float | None] = mapped_column(Float)  # slack before a lead time or shelf life is missed
     departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

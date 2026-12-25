@@ -51,7 +51,7 @@ export function ForecastCard({ mine = false }) {
                   <td><strong>{p.name}</strong></td>
                   <td className="num">{num(mine ? p.farms[0].boxes : p.expected)}</td>
                   <td className="num">{num(mine ? p.farms[0].can_send_per_day : p.supply_per_day)}</td>
-                  <td><Verdict p={p} />{p.expected > 0 && p.days_needed != null && <div className="small muted">{num(p.days_needed, 1)} days of supply</div>}</td>
+                  <td><Verdict p={p} />{p.expected > 0 && p.days_needed != null && <div className="small muted">Farms need {num(p.days_needed, 1)} of 7 days to send it</div>}</td>
                   {!mine && <td className="stops-cell">{p.farms.filter(x => x.boxes).map(x => `${x.name} ${num(x.boxes)}`).join(', ') || <span className="muted">-</span>}</td>}
                 </tr>
               ))}

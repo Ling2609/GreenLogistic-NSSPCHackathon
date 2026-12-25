@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from datetime import datetime, time
+from datetime import date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from engine import plan, scenario_by_id
@@ -22,6 +22,7 @@ from engine.costs import trip_cost
 from engine.data import Dataset
 from engine.geo import road_km
 from . import models as m
+from .masterdata import fuel_price
 from .store import load_from_db
 
 # Status changes people may make by hand. PLANNED, DISPATCHED, DELIVERED and FAILED come from dispatching.
@@ -53,6 +54,16 @@ def change_status(session: Session, order: m.Order, new: str) -> m.Order:
     return order
 
 
+def edit_order(session: Session, order: m.Order, changes: dict) -> m.Order:
+    """Change an order that isn't on a truck yet."""
+    if order.status not in ("PENDING", "CONFIRMED", "UNSERVED", "FAILED"):
+        raise LifecycleError("This order is already on a truck plan or closed, so it can't be changed.")
+    for k, v in changes.items():
+        setattr(order, k, v)
+    session.commit()
+    return order
+
+
 def confirm_pending(session: Session) -> int:
     orders = session.scalars(select(m.Order).where(m.Order.status == "PENDING")).all()
     for o in orders:
@@ -66,7 +77,7 @@ def _split(session: Session, order: m.Order, keep: float, status: str, note: str
     session.add(m.Order(
         customer_id=order.customer_id, sku_id=order.sku_id, boxes=order.boxes - keep, status=status, note=note,
         cold_storage_requested=order.cold_storage_requested, max_lead_time_h=order.max_lead_time_h,
-        source=order.source, created_at=order.created_at))
+        source=order.source, deliver_on=order.deliver_on, created_at=order.created_at))
     order.boxes = keep
 
 
@@ -76,23 +87,31 @@ def _plan_runs(session: Session, plan_id: int) -> list[m.DispatchRun]:
     return list(session.scalars(select(m.DispatchRun).where(m.DispatchRun.plan_id == plan_id).order_by(m.DispatchRun.id)))
 
 
-def committed_today(session: Session) -> dict:
-    """Boxes already promised today, per (farm, product), so a second plan can't sell the same harvest twice."""
-    start = datetime.combine(datetime.now(m.MYT).date(), time(), m.MYT).astimezone(m.utcnow().tzinfo)
+def committed(session: Session, day: date) -> dict:
+    """Boxes already promised for a day, per (farm, product), so a second plan can't sell the same harvest twice."""
     used: dict = defaultdict(float)
-    runs = session.scalars(select(m.DispatchRun).join(m.DispatchPlan, m.DispatchPlan.id == m.DispatchRun.plan_id)
-                           .where(m.DispatchPlan.created_at >= start))
-    for r in runs:
+    for r in session.scalars(select(m.DispatchRun).where(m.DispatchRun.for_day == day)):
         for p in r.pickups or []:
             for ln in p["lines"]:
                 used[(p["farm_id"], ln["sku_id"])] += ln["boxes"]
     return used
 
 
-def confirmed_dataset(session: Session) -> Dataset:
-    """The confirmed orders, with today's farm supply less what earlier plans already took."""
-    data = load_from_db(session, statuses=("CONFIRMED",))
-    used = committed_today(session)
+def due(session: Session, day: date) -> list[m.Order]:
+    """Confirmed orders that belong on a plan for this day: wanted by then, or as soon as possible."""
+    return list(session.scalars(select(m.Order).where(
+        m.Order.status == "CONFIRMED", or_(m.Order.deliver_on.is_(None), m.Order.deliver_on <= day)).order_by(m.Order.id)))
+
+
+def scenario_for(data: Dataset, scenario_id: str):
+    """A scenario for one real delivery day, at the diesel price set in the app."""
+    return scenario_by_id(scenario_id).with_overrides(deliveries_per_week=1, fuel_price_rm=data.fuel_price_rm)
+
+
+def confirmed_dataset(session: Session, day: date) -> Dataset:
+    """The confirmed orders due on a day, with that day's farm supply less what earlier plans already took."""
+    data = load_from_db(session, statuses=("CONFIRMED",), day=day)
+    used = committed(session, day)
     if used:
         fp = data.farm_products
         fp["daily_capacity_boxes"] = [max(0.0, c - used.get((f, s), 0.0)) for f, s, c in
@@ -131,17 +150,21 @@ def _deadlines(data: Dataset, runs: list[dict]) -> None:
                                        and x["farm_id"] == hub and x["cold"] == r["cold"]), default=math.inf)
 
 
-def create_dispatch(session: Session, option: str, scenario_id: str, user_id: int | None) -> m.DispatchPlan:
+def create_dispatch(session: Session, option: str, scenario_id: str, user_id: int | None,
+                    day: date | None = None) -> m.DispatchPlan:
     """Route every confirmed order with one option, save the runs, give each run a truck, and move orders on.
     Runs are saved in the order they should leave: the ones whose produce or lead time runs out first go first."""
-    confirmed = session.scalars(select(m.Order).where(m.Order.status == "CONFIRMED").order_by(m.Order.id)).all()
+    day = day or m.today()
+    if day < m.today():
+        raise LifecycleError("That day has passed. Plan for today or later.")
+    confirmed = due(session, day)
     if not confirmed:
-        raise LifecycleError("There are no confirmed orders to dispatch. Confirm some orders first.")
-    data = confirmed_dataset(session)
-    scenario = scenario_by_id(scenario_id).with_overrides(deliveries_per_week=1)
+        raise LifecycleError("There are no confirmed orders to dispatch for that day. Confirm some orders first.")
+    data = confirmed_dataset(session, day)
+    scenario = scenario_for(data, scenario_id)
     result = plan(data, option, scenario)
     if not result["runs"]:
-        raise LifecycleError("No farm has supply left today for these orders. Raise the farm's supply, or plan again tomorrow.")
+        raise LifecycleError("No farm has supply left that day for these orders. Raise the farm's supply, or plan them for another day.")
     _deadlines(data, result["runs"])
 
     # Fill orders with the boxes that got a truck, oldest order first; what's left over has no supply
@@ -171,7 +194,7 @@ def create_dispatch(session: Session, option: str, scenario_id: str, user_id: in
         hours[r.truck_id] += r.hours
     trucks = session.scalars(select(m.Truck).where(m.Truck.status == "AVAILABLE").order_by(m.Truck.truck_id)).all()
 
-    dp = m.DispatchPlan(option=result["option"], created_by=user_id,
+    dp = m.DispatchPlan(option=result["option"], created_by=user_id, for_day=day,
                         summary={**result["summary"], "direct": _direct_baseline(data, scenario)})
     session.add(dp)
     session.flush()
@@ -182,7 +205,7 @@ def create_dispatch(session: Session, option: str, scenario_id: str, user_id: in
         truck = min(fits, key=lambda t: hours[t.truck_id]).truck_id if fits else None
         hours[truck] += r["hours"]
         session.add(m.DispatchRun(
-            plan_id=dp.id, run_code=r["run_id"], leg=r["leg"], origin_id=r["farm_id"], destination=r["region"],
+            plan_id=dp.id, for_day=day, run_code=r["run_id"], leg=r["leg"], origin_id=r["farm_id"], destination=r["region"],
             vehicle_type_id=r["vehicle_type"], cold=r["cold"], boxes=r["boxes"], km=r["km"], hours=r["hours"],
             cost_rm=r["cost_rm"], co2_kg=r["co2_kg"], stops=stops, path=r["path"], pickups=r.get("pickups") or [],
             leave_within_h=None if math.isinf(r["leave_within_h"]) else round(r["leave_within_h"], 1), truck_id=truck))
@@ -335,7 +358,7 @@ def assign_truck(session: Session, run: m.DispatchRun, truck_id: str | None) -> 
         if new.capacity_boxes < run.boxes:
             raise LifecycleError(f"Truck {t.truck_id} takes {new.capacity_boxes:g} boxes, and this run has {run.boxes:g}.")
         trip = trip_cost({c.name: getattr(new, c.name) for c in m.VehicleType.__table__.columns}, run.km,
-                         fuel_price_rm=scenario_by_id("S0").fuel_price_rm)
+                         fuel_price_rm=fuel_price(session))
         pace = old.avg_speed_kmph / new.avg_speed_kmph if old else 1.0
         stops = []
         for st in run.stops:
@@ -378,7 +401,7 @@ def _turn_away(session: Session, stop: dict) -> None:
             o.status, o.note = "FAILED", stop["reason"]
 
 
-def _settle_orders(session: Session, run: m.DispatchRun, order_ids: list) -> None:
+def _settle_orders(session: Session, run: m.DispatchRun, order_ids: list, at: datetime) -> None:
     """An order is delivered once every stop on this plan that carries its product to that customer is done."""
     if not order_ids:
         return
@@ -386,7 +409,7 @@ def _settle_orders(session: Session, run: m.DispatchRun, order_ids: list) -> Non
                for st in r.stops if not _done(st) for ln in st["lines"]}
     for o in _open_orders(session, order_ids):
         if (o.customer_id, o.sku_id) not in waiting:
-            o.status, o.note, o.delivered_at = "DELIVERED", None, m.utcnow()
+            o.status, o.note, o.delivered_at = "DELIVERED", None, at
 
 
 def _hub_has(session: Session, run: m.DispatchRun) -> bool:
@@ -417,14 +440,26 @@ def _check_can_leave(session: Session, run: m.DispatchRun) -> None:
         raise LifecycleError(f"The boxes for run {run.run_code} haven't reached {(hub and hub.hub_name) or run.origin_id} yet.")
 
 
-def change_run_status(session: Session, run: m.DispatchRun, new: str) -> m.DispatchRun:
+def _when(run: m.DispatchRun, at: datetime | None) -> datetime:
+    """The time something happened. A phone without signal reports it later; its clock is only trusted between the
+    truck leaving (or the plan being made) and now."""
+    now = m.utcnow()
+    if at is None:
+        return now
+    at = at if at.tzinfo else at.replace(tzinfo=now.tzinfo)
+    return min(now, max(at, m.aware(run.departed_at or run.updated_at)))
+
+
+def change_run_status(session: Session, run: m.DispatchRun, new: str, at: datetime | None = None) -> m.DispatchRun:
+    if new == run.status == "DISPATCHED":
+        return run  # the driver's phone sent it twice because the first answer got lost
     order = {"PLANNED": 0, "DISPATCHED": 1, "COMPLETED": 2}
     if new not in order or order[new] != order[run.status] + 1:
         raise LifecycleError(f"A {run.status.lower()} run can't be marked {new.lower()}.")
     order_ids = [i for st in run.stops for i in st.get("order_ids", [])]
     if new == "DISPATCHED":
         _check_can_leave(session, run)
-        run.departed_at = m.utcnow()
+        run.departed_at = _when(run, at)
         for o in session.scalars(select(m.Order).where(m.Order.id.in_(order_ids), m.Order.status == "PLANNED")):
             o.status = "DISPATCHED"
     run.status = new
@@ -433,7 +468,7 @@ def change_run_status(session: Session, run: m.DispatchRun, new: str) -> m.Dispa
         now = run.finished_at.isoformat()
         run.stops = [st if _done(st) else {**st, "delivered": True, "delivered_at": now} for st in run.stops]
         session.flush()
-        _settle_orders(session, run, order_ids)
+        _settle_orders(session, run, order_ids, run.finished_at)
     session.commit()
     return run
 
@@ -453,18 +488,20 @@ def send_ready(session: Session, dp: m.DispatchPlan) -> tuple[int, list[str]]:
 
 
 def finish_stop(session: Session, run: m.DispatchRun, index: int, *, received_by: str | None = None,
-                reason: str | None = None) -> m.DispatchRun:
+                reason: str | None = None, at: datetime | None = None) -> m.DispatchRun:
     """The driver hands over one stop, or says why they couldn't. The run completes itself after its last stop."""
-    if run.status != "DISPATCHED":
-        raise LifecycleError("Start the run before marking stops delivered.")
     if not 0 <= index < len(run.stops):
         raise LifecycleError("That stop isn't on this run.")
     st = run.stops[index]
     if _done(st):
-        return run
+        if bool(st.get("failed")) == bool(reason):
+            return run  # the same tap sent twice
+        raise LifecycleError(f"This stop is already marked as {'not delivered' if st.get('failed') else 'delivered'}. Call the dispatcher if that's wrong.")
+    if run.status != "DISPATCHED":
+        raise LifecycleError("Start the run before marking stops delivered.")
     if reason and run.leg == "linehaul":
         raise LifecycleError("Trucks to a hub can't report a failed delivery. Call the dispatcher.")
-    now = m.utcnow()
+    now = _when(run, at)
     result = {"failed": True, "reason": reason, "failed_at": now.isoformat()} if reason else {
         "delivered": True, "delivered_at": now.isoformat(), "received_by": received_by}
     stops = list(run.stops)
@@ -476,7 +513,7 @@ def finish_stop(session: Session, run: m.DispatchRun, index: int, *, received_by
     if reason:
         _turn_away(session, stops[index])
         session.flush()
-    _settle_orders(session, run, st.get("order_ids", []))
+    _settle_orders(session, run, st.get("order_ids", []), now)
     session.commit()
     return run
 
@@ -552,7 +589,8 @@ def run_dict(r: m.DispatchRun, trucks: dict | None = None, names: dict | None = 
         "pickups": [{**p, "name": names.get(p["farm_id"], p["farm_id"]),
                      "lines": [{**ln, "name": names.get(ln["sku_id"], ln["sku_id"])} for ln in p.get("lines", [])]}
                     for p in (r.pickups or [])],
-        "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        "updated_at": m.aware(r.updated_at).isoformat() if r.updated_at else None,
+        "for_day": r.for_day.isoformat() if r.for_day else None,
         "leave_within_h": r.leave_within_h, "co2_kg": r.co2_kg,
         "departed_at": m.aware(r.departed_at).isoformat() if r.departed_at else None,
         "truck_id": r.truck_id, "driver_id": t.driver_id if t else None, "status": r.status,

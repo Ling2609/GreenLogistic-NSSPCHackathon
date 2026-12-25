@@ -30,7 +30,7 @@ test('sign in with the keyboard alone', async ({ page }) => {
 })
 
 const screens = {
-  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/reports', '/settings', '/accounts', '/account'],
+  'dispatcher@demo.local': ['/', '/map', '/orders', '/customers', '/fleet', '/setup', '/reports', '/settings', '/accounts', '/account'],
   'farm@demo.local': ['/'],
   'hub@demo.local': ['/'],
   'buyer@demo.local': ['/'],

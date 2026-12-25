@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LogIn } from 'lucide-react'
-import { apiFetch, setToken } from './api'
+import { apiFetch, jsonBody, setToken } from './api'
 import { Spinner } from './ui'
 
 const demo = [
@@ -17,9 +17,12 @@ export default function LoginPage({ onSignedIn }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [showDemo, setShowDemo] = useState(false)
+  const [setup, setSetup] = useState(false) // nobody can sign in yet: make the first account
+  const [name, setName] = useState('')
+  const [code, setCode] = useState('')
   useEffect(() => {
     // Only offer the demo accounts while they exist
-    apiFetch('/api/status').then(s => setShowDemo(Boolean(s.demo_accounts))).catch(() => {})
+    apiFetch('/api/status').then(s => { setShowDemo(Boolean(s.demo_accounts)); setSetup(Boolean(s.needs_setup)) }).catch(() => {})
   }, [])
 
   const submit = async (e) => {
@@ -27,9 +30,8 @@ export default function LoginPage({ onSignedIn }) {
     setBusy(true)
     setError('')
     try {
-      const res = await apiFetch('/api/auth/login', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }),
-      })
+      const res = await apiFetch(setup ? '/api/auth/setup' : '/api/auth/login',
+        jsonBody('POST', setup ? { code, name, email, password } : { email, password }))
       setToken(res.token)
       onSignedIn(res.user)
     } catch (err) {
@@ -50,21 +52,35 @@ export default function LoginPage({ onSignedIn }) {
           </svg>
           GreenLogistics
         </div>
-        <h1>Sign in</h1>
-        <p className="muted small" style={{ margin: '4px 0 18px' }}>Plan deliveries from highland farms to customers.</p>
+        <h1>{setup ? 'Set up GreenLogistics' : 'Sign in'}</h1>
+        <p className="muted small" style={{ margin: '4px 0 18px' }}>
+          {setup ? 'Create the first dispatcher account. You add everyone else from inside.' : 'Plan deliveries from highland farms to customers.'}
+        </p>
+        {setup && <>
+          <div className="field" style={{ marginBottom: 14 }}>
+            <label htmlFor="setup-code">Setup code</label>
+            <input id="setup-code" className="input" autoComplete="off" autoCapitalize="characters" required maxLength={40} value={code} onChange={e => setCode(e.target.value)} />
+            <span className="small muted">It's in the server log. With Docker: <code>docker compose logs api</code></span>
+          </div>
+          <div className="field" style={{ marginBottom: 14 }}>
+            <label htmlFor="setup-name">Your name</label>
+            <input id="setup-name" className="input" autoComplete="name" required maxLength={120} value={name} onChange={e => setName(e.target.value)} />
+          </div>
+        </>}
         <div className="field" style={{ marginBottom: 14 }}>
           <label htmlFor="login-email">Email</label>
           <input id="login-email" className="input" type="email" autoComplete="username" autoFocus required value={email} onChange={e => setEmail(e.target.value)} />
         </div>
         <div className="field" style={{ marginBottom: 18 }}>
           <label htmlFor="login-pw">Password</label>
-          <input id="login-pw" className="input" type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} />
+          <input id="login-pw" className="input" type="password" autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 8 : undefined} required value={password} onChange={e => setPassword(e.target.value)} />
         </div>
         <button type="submit" className="btn" style={{ width: '100%' }} disabled={busy} aria-busy={busy}>
-          {busy ? <Spinner /> : <LogIn size={17} aria-hidden="true" />} {busy ? 'Signing in…' : 'Sign in'}
+          {busy ? <Spinner /> : <LogIn size={17} aria-hidden="true" />} {setup ? (busy ? 'Creating account…' : 'Create account') : busy ? 'Signing in…' : 'Sign in'}
         </button>
         {error && <div role="alert" className="notice is-bad" style={{ marginTop: 14 }}>{error}</div>}
-        <p className="small muted" style={{ margin: '14px 0 0' }}>Forgot your password? Ask your dispatcher to set a new one.</p>
+        {setup ? <p className="small muted" style={{ margin: '14px 0 0' }}>Use at least 8 characters for the password.</p>
+          : <p className="small muted" style={{ margin: '14px 0 0' }}>Forgot your password? Ask your dispatcher to set a new one.</p>}
         {showDemo && <details className="login-demo">
           <summary>Demo accounts</summary>
           <p className="small muted">Password for all of them: <code>greenlogistics</code>. Turn these off before real use.</p>

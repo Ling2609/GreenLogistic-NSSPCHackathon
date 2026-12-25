@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { KeyRound } from 'lucide-react'
 import { apiFetch } from './api'
-import { Page, Card, Spinner } from './ui'
+import { Page, Card, Spinner, Notice } from './ui'
 import { roleNames, useAuth } from './auth'
 
 // Your own account: who you're signed in as, and a new password.
@@ -37,7 +37,7 @@ export default function AccountPage() {
           <div className="field"><label htmlFor="pw-again">New password again</label><input id="pw-again" className="input" type="password" required minLength={8} autoComplete="new-password" value={form.again} onChange={set('again')} /></div>
           <div className="form-actions">
             <button type="submit" className="btn" disabled={busy} aria-busy={busy}>{busy && <Spinner />} Change password</button>
-            {status && <div role="status" className={`notice ${status.ok ? 'is-ok' : 'is-bad'}`}>{status.text}</div>}
+            <Notice status={status} />
           </div>
         </form>
       </Card>

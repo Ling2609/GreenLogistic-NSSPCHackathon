@@ -123,4 +123,6 @@ def test_driver_delivers_stop_by_stop(make):
     for i in range(1, len(run["stops"])):
         out = drv.post(f"{path}/{i}/delivered").json()
     assert out["status"] == "COMPLETED"  # last stop completes the run
-    assert drv.post(f"{path}/0/delivered").status_code == 422
+    again = drv.post(f"{path}/0/delivered")  # a phone that lost the answer sends the same tap again
+    assert again.status_code == 200 and again.json() == out
+    assert drv.post(f"{path}/0/failed", json={"reason": "Shop was closed"}).status_code == 422  # but it can't change the outcome

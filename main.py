@@ -1,14 +1,16 @@
 """GreenLogistics API: plans farm-to-customer deliveries and compares distribution options."""
 
 import os
+import secrets
 import tempfile
 import threading
 from dataclasses import asdict
+from datetime import date, datetime
 from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from engine import OPTIONS, SCENARIOS, compare, load_dataset, plan, scenario_by_id
 from engine.data import DataError
@@ -21,6 +23,7 @@ from db import store
 from db import auth
 from db import lifecycle
 from db import reports
+from db import masterdata
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKBOOK_PATH = os.getenv(
@@ -84,6 +87,10 @@ def reload_data():
         _db_changes += 1
 
 
+# Shown in the server log while there is no dispatcher, so only whoever runs the server can claim the first account
+SETUP_CODE = secrets.token_hex(4).upper()
+
+
 def start():
     """Create or upgrade the database, fill it on first run, and load the planning data."""
     global Session, DATA_ERROR
@@ -95,7 +102,12 @@ def start():
                 workbook = WORKBOOK_PATH if os.path.exists(WORKBOOK_PATH) else None
                 data = load_dataset(workbook, SAMPLE_DIR)
                 store.import_dataset(session, data, os.path.basename(workbook) if workbook else "sample data")
-            if os.getenv("GREENLOGISTICS_DEMO_USERS", "1") != "0" and auth.ensure_demo_users(session):
+            if os.getenv("GREENLOGISTICS_DEMO_USERS", "1") == "0":
+                if n := auth.turn_off_demo_users(session):
+                    print(f"Turned off {n} demo accounts.")
+                if not auth.has_dispatcher(session):
+                    print(f"No dispatcher account yet. Open the dashboard and create one with this setup code: {SETUP_CODE}", flush=True)
+            elif auth.ensure_demo_users(session):
                 print("Added demo accounts (password 'greenlogistics'). Set GREENLOGISTICS_DEMO_USERS=0 before going live.")
         _load_data()
         print(f"GreenLogistics API ready, using {DATA.source} data from the database.")
@@ -183,6 +195,38 @@ def login(body: Login):
     _failed_logins.pop(key, None)
     token, user = result
     return {"token": token, "user": auth.public(user)}
+
+
+class FirstAccount(BaseModel):
+    code: str = Field(max_length=40)
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=8, max_length=200)
+
+
+_setup_lock = threading.Lock()
+
+
+@app.post("/api/auth/setup")
+def set_up(body: FirstAccount):
+    """Create the first dispatcher. Works only while there is none, and only with the code from the server log."""
+    if Session is None:
+        raise HTTPException(status_code=503, detail=f"The database isn't available ({DATA_ERROR}).")
+    with _setup_lock, Session() as session:
+        if auth.has_dispatcher(session):
+            raise HTTPException(status_code=403, detail="This GreenLogistics is already set up. Sign in instead.")
+        fails = _failed_logins.setdefault("setup", [])
+        if len(fails) >= 20:
+            raise HTTPException(status_code=429, detail="Too many wrong codes. Restart the server to get a new one.")
+        if not secrets.compare_digest(body.code.strip().upper().encode(), SETUP_CODE.encode()):
+            fails.append(0)
+            raise HTTPException(status_code=403, detail="That isn't the setup code. Look for it in the server log.")
+        try:
+            auth.create_user(session, email=body.email, name=body.name, role="dispatcher", password=body.password)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+        token, user = auth.sign_in(session, body.email, body.password)
+        return {"token": token, "user": auth.public(user)}
 
 
 @app.post("/api/auth/logout")
@@ -274,7 +318,33 @@ def get_scenario(scenario: str, **overrides):
         value = overrides.get(key)
         if value is not None and value <= 0:
             raise HTTPException(status_code=422, detail=f"{key} must be greater than 0.")
-    return base.with_overrides(**overrides)
+    return _todays(base).with_overrides(**overrides)
+
+
+def _todays(sc):
+    """A preset scenario at today's diesel price, naming the farms a supply shock hits instead of a location code."""
+    if DATA is None:
+        return sc
+    name = None
+    if sc.shock_location:
+        hit = DATA.farms[DATA.farms["location_id"] == sc.shock_location]
+        if len(hit):
+            first = hit["farm_name"].fillna(hit["farm_id"]).iloc[0]
+            name = f"Supply shock at {first}" + (f" and {len(hit) - 1} more" if len(hit) > 1 else "")
+    return sc.with_overrides(fuel_price_rm=DATA.fuel_price_rm, name=name)
+
+
+def _presets() -> list:
+    """The preset scenarios that mean something for the loaded farms."""
+    here = set(DATA.farms["location_id"]) if DATA is not None else set()
+    return [_todays(s) for s in SCENARIOS if DATA is None or not s.shock_location or s.shock_location in here]
+
+
+def _needs_setup() -> bool:
+    if Session is None or os.getenv("GREENLOGISTICS_DEMO_USERS", "1") != "0":
+        return False
+    with Session() as session:
+        return not auth.has_dispatcher(session)
 
 
 def _demo_accounts_on() -> bool:
@@ -298,12 +368,15 @@ def get_status():
         "distances": geo.distance_source(),
         "solver": solver_name(),
         "demo_accounts": _demo_accounts_on(),
+        "needs_setup": _needs_setup(),
     }
 
 
 @app.get("/api/scenarios")
 def get_scenarios():
-    return {"scenarios": [asdict(s) for s in SCENARIOS], "options": OPTIONS}
+    if DATA is not None:
+        require_data()
+    return {"scenarios": [asdict(s) for s in _presets()], "options": OPTIONS}
 
 
 @app.get("/api/catalog")
@@ -411,7 +484,7 @@ def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0", user=Dep
                 "value": v,
                 "options": {o: {k: s[k] for k in ("cost_rm", "co2_kg", "trucks", "km", "unserved_boxes", "on_time_pct")}
                             for o, s in c["options"].items()},
-                "hubs_opened": c["hubs_opened"],
+                "hubs_opened": c["hubs_opened"], "hub_names": c["hub_names"],
             })
         if len(_sweep_cache) > 64:
             _sweep_cache.clear()
@@ -422,7 +495,7 @@ def get_sweep(param: str = "deliveries_per_week", scenario: str = "S0", user=Dep
 @app.get("/api/compare/all")
 def get_compare_all(user=Depends(allow(*PLANNERS))):
     data = require_data()
-    return {"results": [compare(data, s) for s in SCENARIOS]}
+    return {"results": [compare(data, s) for s in _presets()]}
 
 
 @app.get("/api/orders")
@@ -442,7 +515,7 @@ def get_orders(user=Depends(current_user)):
             "cold_storage_requested": int(o.cold_storage_requested), "max_lead_time_h": o.max_lead_time_h,
             "status": o.status, "source": o.source, "created_at": o.created_at.isoformat(),
             "note": o.note, "delivered_at": models.aware(o.delivered_at).isoformat() if o.delivered_at else None,
-            "tracking": where.get(o.id),
+            "tracking": where.get(o.id), "deliver_on": o.deliver_on.isoformat() if o.deliver_on else None,
         } for o, state, cname, sname in rows]
 
 
@@ -455,11 +528,18 @@ class NewOrder(BaseModel):
     state: str = Field(default="", max_length=60)
     cold: bool = False
     max_lead_time_h: float = Field(default=48, gt=0, le=720)
+    deliver_on: Optional[date] = None  # leave out for the next plan
+
+
+def _check_day(day: Optional[date]):
+    if day and not 0 <= (day - models.today()).days <= 365:
+        raise HTTPException(status_code=422, detail="Pick a delivery day from today up to a year ahead.")
 
 
 @app.post("/api/orders/new")
 def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))):
     require_data()
+    _check_day(order.deliver_on)
     with Session() as session:
         if user.role == "buyer":
             # A buyer orders for their own shop, at its saved location
@@ -485,6 +565,37 @@ def create_new_order(order: NewOrder, user=Depends(allow("dispatcher", "buyer"))
 
 class StatusChange(BaseModel):
     status: str
+    at: Optional[datetime] = None  # when it happened, if a phone without signal reports it later
+
+
+class OrderEdit(BaseModel):
+    boxes: Optional[int] = Field(default=None, gt=0, le=100000)
+    cold: Optional[bool] = None
+    max_lead_time_h: Optional[float] = Field(default=None, gt=0, le=720)
+    deliver_on: Optional[date] = None  # send null for the next plan
+
+
+@app.patch("/api/orders/{order_id}/details")
+def edit_order(order_id: int, body: OrderEdit, user=Depends(allow("dispatcher", "buyer"))):
+    """Change the boxes, day, lead time or cold chain. Buyers can until the order is confirmed; dispatchers until it's on a truck."""
+    changes = body.model_dump(exclude_unset=True)
+    changes = {k: v for k, v in changes.items() if v is not None or k == "deliver_on"}
+    if "cold" in changes:
+        changes["cold_storage_requested"] = changes.pop("cold")
+    with Session() as session:
+        order = session.get(models.Order, order_id)
+        if order is None or (user.role == "buyer" and order.customer_id != user.customer_id):
+            raise HTTPException(status_code=404, detail="No such order.")
+        if user.role == "buyer" and order.status != "PENDING":
+            raise HTTPException(status_code=403, detail="You can change an order until it's confirmed. After that, ask the dispatcher.")
+        if changes.get("deliver_on") != order.deliver_on:  # an overdue order may keep its old day
+            _check_day(changes.get("deliver_on"))
+        try:
+            lifecycle.edit_order(session, order, changes)
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+    reload_data()
+    return {"id": order_id, "message": "Order changed."}
 
 
 @app.patch("/api/orders/{order_id}")
@@ -580,6 +691,7 @@ def update_truck(truck_id: str, body: TruckUpdate, user=Depends(allow("dispatche
 class DispatchIn(BaseModel):
     option: str = "B"
     scenario: str = "S0"
+    day: Optional[date] = None  # the day the trucks leave; today when left out
 
 
 @app.post("/api/dispatch")
@@ -591,7 +703,7 @@ def create_dispatch(body: DispatchIn, user=Depends(allow("dispatcher"))):
     get_scenario(body.scenario)
     with Session() as session:
         try:
-            dp = lifecycle.create_dispatch(session, body.option.upper(), body.scenario, user.id)
+            dp = lifecycle.create_dispatch(session, body.option.upper(), body.scenario, user.id, body.day)
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         plan_id = dp.id
@@ -600,16 +712,18 @@ def create_dispatch(body: DispatchIn, user=Depends(allow("dispatcher"))):
 
 
 @app.get("/api/dispatch/preview")
-def preview_dispatch(scenario: str = "S0", user=Depends(allow("dispatcher"))):
-    """What each option would cost for the orders confirmed right now, so the dispatcher can pick."""
+def preview_dispatch(scenario: str = "S0", day: Optional[date] = None, user=Depends(allow("dispatcher"))):
+    """What each option would cost for the confirmed orders due on a day, so the dispatcher can pick."""
     require_data()
+    day = day or models.today()
     with Session() as session:
-        if not session.query(models.Order).filter(models.Order.status == "CONFIRMED").first():
-            return {"orders": 0, "options": {}, "cheapest": None}
-        data = lifecycle.confirmed_dataset(session)
+        later = session.query(models.Order).filter(models.Order.status == "CONFIRMED", models.Order.deliver_on > day).count()
+        if not lifecycle.due(session, day):
+            return {"orders": 0, "later": later, "options": {}, "cheapest": None}
+        data = lifecycle.confirmed_dataset(session, day)
     c = compare(data, get_scenario(scenario, deliveries_per_week=1))
     keep = ("cost_rm", "trucks", "km", "co2_kg", "on_time_pct", "unserved_boxes", "hubs_open")
-    return {"orders": len(data.demand), "cheapest": c["cheapest"],
+    return {"orders": len(data.demand), "later": later, "cheapest": c["cheapest"],
             "options": {o: {k: v.get(k) for k in keep} for o, v in c["options"].items()}}
 
 
@@ -668,7 +782,8 @@ def get_dispatch(plan_id: int, user=Depends(allow(*PLANNERS))):
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
         runs = session.query(models.DispatchRun).filter(models.DispatchRun.plan_id == plan_id).order_by(models.DispatchRun.id).all()
         names = lifecycle.place_names(session)
-        return {"id": dp.id, "option": dp.option, "summary": dp.summary, "created_at": dp.created_at.isoformat(),
+        return {"id": dp.id, "option": dp.option, "summary": dp.summary, "created_at": models.aware(dp.created_at).isoformat(),
+                "for_day": dp.for_day.isoformat() if dp.for_day else None,
                 "runs": [lifecycle.run_dict(r, trucks, names) for r in runs]}
 
 
@@ -693,7 +808,7 @@ def change_run(run_id: int, body: StatusChange, user=Depends(allow("dispatcher",
         if user.role == "hub_operator" and (run.leg == "linehaul") != (body.status.upper() == "COMPLETED"):
             raise HTTPException(status_code=403, detail="A hub checks in arriving trucks and sends out its own deliveries. The driver or dispatcher does the rest.")
         try:
-            lifecycle.change_run_status(session, run, body.status.upper())
+            lifecycle.change_run_status(session, run, body.status.upper(), body.at)
         except lifecycle.LifecycleError as e:
             raise HTTPException(status_code=422, detail=str(e)) from None
         trucks = {t.truck_id: t for t in session.query(models.Truck)}
@@ -736,10 +851,12 @@ def _own_run(session, run_id: int, user):
 
 class Handover(BaseModel):
     received_by: Optional[str] = Field(default=None, max_length=120)
+    at: Optional[datetime] = None  # when it happened, if the phone had no signal
 
 
 class FailedStop(BaseModel):
     reason: str = Field(min_length=1, max_length=200)
+    at: Optional[datetime] = None
 
 
 def _finish_stop(run_id: int, index: int, user, **result):
@@ -759,7 +876,7 @@ def _finish_stop(run_id: int, index: int, user, **result):
 def deliver_stop(run_id: int, index: int, body: Optional[Handover] = None, user=Depends(allow("dispatcher", "driver"))):
     """Mark one stop handed over. The run completes itself after its last stop."""
     name = (body.received_by or "").strip() if body else ""
-    return _finish_stop(run_id, index, user, received_by=name or None)
+    return _finish_stop(run_id, index, user, received_by=name or None, at=body.at if body else None)
 
 
 @app.post("/api/runs/{run_id}/stops/{index}/failed")
@@ -768,7 +885,7 @@ def fail_stop(run_id: int, index: int, body: FailedStop, user=Depends(allow("dis
     reason = body.reason.strip()
     if not reason:
         raise HTTPException(status_code=422, detail="Say why it couldn't be delivered.")
-    return _finish_stop(run_id, index, user, reason=reason)
+    return _finish_stop(run_id, index, user, reason=reason, at=body.at)
 
 
 class CustomerIn(BaseModel):
@@ -862,7 +979,7 @@ def site_today(farm_id: Optional[str] = None, hub_id: Optional[str] = None,
         out = {"kind": kind, "id": site, "name": names.get(site, site), "plan": None, "loads": [], "inbound": [], "outbound": []}
         if dp is None:
             return out
-        out["plan"] = {"id": dp.id, "option": dp.option, "created_at": dp.created_at.isoformat()}
+        out["plan"] = {"id": dp.id, "option": dp.option, "created_at": models.aware(dp.created_at).isoformat()}
         # A second plan today must not hide trucks from the first that still have to be loaded or received
         runs = (session.query(models.DispatchRun)
                 .filter((models.DispatchRun.plan_id == dp.id) | (models.DispatchRun.status != "COMPLETED"))
@@ -923,6 +1040,79 @@ def _replace_data(session, data, name: str) -> dict:
         return store.import_dataset(session, data, name)
     except DataError as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+class ClearAll(BaseModel):
+    confirm: str = Field(max_length=20)
+
+
+@app.post("/api/import/blank")
+def import_blank(body: ClearAll, user=Depends(allow("dispatcher"))):
+    """Remove all farms, products, customers, hubs, orders and finished plans, to enter your own. Trucks and vehicle
+    types stay. This can't be undone, so the word CLEAR has to be sent along."""
+    if body.confirm.strip().upper() != "CLEAR":
+        raise HTTPException(status_code=422, detail="Nothing was removed. Type CLEAR to confirm.")
+    with Session() as session:
+        try:
+            store.clear_all(session)
+        except DataError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
+    reload_data()
+    return {"message": "Everything is cleared. Add your farms and products on the Setup page next."}
+
+
+class Settings(BaseModel):
+    fuel_price_rm: float = Field(gt=0, le=50)
+
+
+@app.get("/api/settings")
+def get_settings(user=Depends(allow("dispatcher"))):
+    with Session() as session:
+        return {"fuel_price_rm": masterdata.fuel_price(session)}
+
+
+@app.put("/api/settings")
+def put_settings(body: Settings, user=Depends(allow("dispatcher"))):
+    """The diesel price used for every plan and comparison."""
+    with Session() as session:
+        masterdata.set_fuel_price(session, body.fuel_price_rm)
+    reload_data()
+    return {"fuel_price_rm": body.fuel_price_rm}
+
+
+def _save_master(kind: str, body: dict, row_id: Optional[str]):
+    if kind not in masterdata.KINDS:
+        raise HTTPException(status_code=404, detail="No such list.")
+    with Session() as session:
+        try:
+            row = masterdata.save_row(session, kind, body, row_id)
+        except ValidationError as e:
+            first = e.errors()[0]
+            field = str(first["loc"][-1]).replace("_", " ") if first["loc"] else "value"
+            raise HTTPException(status_code=422, detail=f"Check the {field}: {first['msg']}.") from None
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such entry.")
+    reload_data()
+    return row
+
+
+@app.get("/api/setup/{kind}")
+def list_master(kind: str, user=Depends(allow("dispatcher"))):
+    """Farms, products, hubs or vehicle-types, as edited on the Setup page."""
+    if kind not in masterdata.KINDS:
+        raise HTTPException(status_code=404, detail="No such list.")
+    with Session() as session:
+        return masterdata.list_rows(session, kind)
+
+
+@app.post("/api/setup/{kind}")
+def add_master(kind: str, body: dict, user=Depends(allow("dispatcher"))):
+    return _save_master(kind, body, None)
+
+
+@app.put("/api/setup/{kind}/{row_id}")
+def edit_master(kind: str, row_id: str, body: dict, user=Depends(allow("dispatcher"))):
+    return _save_master(kind, body, row_id)
 
 
 @app.get("/api/reports/results")
